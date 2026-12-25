@@ -1,7 +1,8 @@
+import { appStorage, flushAppStorage, isAppSetting } from "@/lib/appStorage";
 /**
- * 数据同步 store —— 通过 WebDAV 把 localStorage 数据 push/pull 到用户自部署服务。
+ * 数据同步 store —— 通过 WebDAV 把 appStorage 数据 push/pull 到用户自部署服务。
  *
- * 同步范围：所有以 `douytv:` 前缀的 localStorage 键（与"导出备份"一致）。
+ * 同步范围：所有以 `douytv:` 前缀的 appStorage 键（与"导出备份"一致）。
  * 不同步：SQLite favorites/history —— 体量大且高频写，后续若有需要可单独做“历史同步”。
  *
  * 冲突策略 (MVP)：以 exportedAt 时间戳为准，远端较新 → 本地覆盖；本地较新 → push 时
@@ -36,9 +37,7 @@ interface SyncPayload {
 
 function snapshot(): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key || !key.startsWith("douytv:")) continue;
+  for (const key of appStorage.keys()) {
     // 同步设置本身不进 payload —— 避免远端配置覆盖本机配置（用户在不同设备可能想用不同 WebDAV）
     if (
       key === BASE_URL_KEY ||
@@ -49,7 +48,7 @@ function snapshot(): Record<string, unknown> {
     ) {
       continue;
     }
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (raw === null) continue;
     try {
       out[key] = JSON.parse(raw);
@@ -63,7 +62,7 @@ function snapshot(): Record<string, unknown> {
 function applySnapshot(data: Record<string, unknown>): number {
   let count = 0;
   for (const [key, value] of Object.entries(data)) {
-    if (!key.startsWith("douytv:")) continue;
+    if (!isAppSetting(key) || key === LAST_SYNC_KEY) continue;
     if (
       key === BASE_URL_KEY ||
       key === USER_KEY ||
@@ -73,7 +72,7 @@ function applySnapshot(data: Record<string, unknown>): number {
       continue;
     }
     try {
-      localStorage.setItem(
+      appStorage.setItem(
         key,
         typeof value === "string" ? value : JSON.stringify(value)
       );
@@ -125,12 +124,12 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
   hydrate: () => {
     if (get().hydrated) return;
     try {
-      const baseUrl = localStorage.getItem(BASE_URL_KEY) || "";
-      const username = localStorage.getItem(USER_KEY) || "";
-      const password = localStorage.getItem(PASS_KEY) || "";
-      const intRaw = localStorage.getItem(AUTO_INTERVAL_KEY);
+      const baseUrl = appStorage.getItem(BASE_URL_KEY) || "";
+      const username = appStorage.getItem(USER_KEY) || "";
+      const password = appStorage.getItem(PASS_KEY) || "";
+      const intRaw = appStorage.getItem(AUTO_INTERVAL_KEY);
       const autoIntervalMin = intRaw ? Math.max(0, parseInt(intRaw, 10) || 0) : 0;
-      const lastRaw = localStorage.getItem(LAST_SYNC_KEY);
+      const lastRaw = appStorage.getItem(LAST_SYNC_KEY);
       const lastSyncAt = lastRaw ? parseInt(lastRaw, 10) || null : null;
       set({
         baseUrl,
@@ -147,28 +146,28 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
 
   setBaseUrl: (s) => {
     try {
-      if (s) localStorage.setItem(BASE_URL_KEY, s);
-      else localStorage.removeItem(BASE_URL_KEY);
+      if (s) appStorage.setItem(BASE_URL_KEY, s);
+      else appStorage.removeItem(BASE_URL_KEY);
     } catch {}
     set({ baseUrl: s });
   },
   setUsername: (s) => {
     try {
-      if (s) localStorage.setItem(USER_KEY, s);
-      else localStorage.removeItem(USER_KEY);
+      if (s) appStorage.setItem(USER_KEY, s);
+      else appStorage.removeItem(USER_KEY);
     } catch {}
     set({ username: s });
   },
   setPassword: (s) => {
     try {
-      if (s) localStorage.setItem(PASS_KEY, s);
-      else localStorage.removeItem(PASS_KEY);
+      if (s) appStorage.setItem(PASS_KEY, s);
+      else appStorage.removeItem(PASS_KEY);
     } catch {}
     set({ password: s });
   },
   setAutoInterval: (min) => {
     try {
-      localStorage.setItem(AUTO_INTERVAL_KEY, String(min));
+      appStorage.setItem(AUTO_INTERVAL_KEY, String(min));
     } catch {}
     set({ autoIntervalMin: min });
   },
@@ -213,7 +212,7 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
       }
       const now = Date.now();
       try {
-        localStorage.setItem(LAST_SYNC_KEY, String(now));
+        appStorage.setItem(LAST_SYNC_KEY, String(now));
       } catch {}
       set({ syncing: false, lastSyncAt: now });
       return { ok: true };
@@ -255,8 +254,9 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
       }
       const now = Date.now();
       try {
-        localStorage.setItem(LAST_SYNC_KEY, String(now));
+        appStorage.setItem(LAST_SYNC_KEY, String(now));
       } catch {}
+      await flushAppStorage();
       set({ syncing: false, lastSyncAt: now });
       return { ok: true, remoteAt: parsed.exportedAt, applied };
     } catch (e) {

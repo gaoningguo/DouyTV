@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 网络直播插件订阅 store —— 从 GitHub 仓库 / 任意 URL 自动下载插件并定时刷新。
  *
@@ -53,13 +54,13 @@ function nanoid(): string {
 
 function persist(subs: PluginSubscription[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(subs));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(subs));
   } catch {}
 }
 
 function loadFromStorage(): PluginSubscription[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     return JSON.parse(raw) as PluginSubscription[];
   } catch {

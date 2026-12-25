@@ -1,7 +1,7 @@
-// 二进制 blob 缓存 —— EPUB 文件 / TTS 音频块共用。
-//
-// MoonTVPlus 用 book-cache.client / book-tts-cache.client(IndexedDB, LRU)。DouyTV 沿用
-// IndexedDB(WebView 标准、跨平台、天生适合大 blob;SQLite 存二进制不划算)。两个 store:
+import { invoke } from "@tauri-apps/api/core";
+import { getDb, isSqlAvailable } from "../db";
+
+// SQLite BLOB in Tauri. IndexedDB only for preview and lazy legacy reads.
 //   - "files"    :EPUB/PDF 原始文件,键 = cacheKey(sourceId::bookId::format)
 //   - "ttsChunks":TTS 合成音频块,键 = sourceId|bookId|href|chunk|voice|rate|pitch|volume 的 hash
 // 每个 store 带 LRU 上限,超限按 lastAccess 淘汰最旧的。
@@ -84,8 +84,10 @@ function tx<T>(
         try {
           const t = db.transaction(storeName, mode);
           const req = run(t.objectStore(storeName));
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(null);
+          let result: T | undefined;
+          req.onsuccess = () => { result = req.result; };
+          t.oncomplete = () => resolve(result ?? null);
+          t.onerror = t.onabort = () => resolve(null);
         } catch (e) {
           console.warn("[blobCache] tx failed", e);
           resolve(null);
@@ -130,62 +132,102 @@ async function enforceLimit(storeName: string, limit: number): Promise<void> {
   });
 }
 
-// ── 文件缓存 ──────────────────────────────────────────
-export async function getCachedFile(key: string): Promise<CachedFile | null> {
-  const file = await tx<CachedFile>(FILE_STORE, "readonly", (s) => s.get(key));
-  if (file) {
-    // 更新 lastAccess(不阻塞返回)
-    void tx(FILE_STORE, "readwrite", (s) =>
-      s.put({ ...file, lastAccess: Date.now() })
-    );
-  }
-  return file;
+type Kind = typeof FILE_STORE | typeof TTS_STORE;
+type RecordFor<K extends Kind> = K extends typeof FILE_STORE ? CachedFile : CachedTtsChunk;
+
+// Keep mutations ordered even when a large Blob takes time to materialize.
+let mutations = Promise.resolve();
+let clearGeneration = 0;
+function enqueue(job: () => Promise<void>) {
+  const result = mutations.then(job);
+  mutations = result.catch(error => console.warn("[blobCache]", error));
+  return result;
 }
 
-export async function putCachedFile(
-  file: Omit<CachedFile, "lastAccess">
-): Promise<void> {
-  await tx(FILE_STORE, "readwrite", (s) =>
-    s.put({ ...file, lastAccess: Date.now() })
-  );
-  await enforceLimit(FILE_STORE, FILE_LIMIT);
+async function persist(kind: Kind, entry: CachedFile | CachedTtsChunk) {
+  if (!isSqlAvailable()) {
+    await tx(kind, "readwrite", s => s.put(entry));
+    await enforceLimit(kind, kind === FILE_STORE ? FILE_LIMIT : TTS_LIMIT);
+    return;
+  }
+  const { blob, ...metadata } = entry;
+  const header = new TextEncoder().encode(JSON.stringify({ ...metadata, kind }));
+  if (header.length > 65536 || blob.size > (kind === FILE_STORE ? 512 : 128) * 1024 ** 2) return;
+  const length = new ArrayBuffer(4);
+  new DataView(length).setUint32(0, header.length, true);
+  const frame = await new Blob([length, header, blob]).arrayBuffer();
+  if (await invoke<boolean>("book_blob_put", frame)) {
+    await tx(kind, "readwrite", s => s.delete(entry.key));
+  }
 }
+
+async function readBlob<K extends Kind>(kind: K, key: string): Promise<RecordFor<K> | null> {
+  await mutations;
+  const generation = clearGeneration;
+  if (isSqlAvailable()) {
+    try {
+      const frame = await invoke<ArrayBuffer>("book_blob_get", { kind, key });
+      if (frame.byteLength >= 4) {
+        const n = new DataView(frame).getUint32(0, true);
+        const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(frame, 4, n)));
+        if (meta.key !== key || meta.kind !== kind) return null;
+        const blob = new Blob([new Uint8Array(frame, 4 + n)], { type: meta.mimeType });
+        return { ...meta, lastAccess: Date.now(), blob };
+      }
+    } catch (error) {
+      console.warn("[blobCache] read failed", error);
+    }
+  }
+  const old = await tx<RecordFor<K>>(kind, "readonly", s => s.get(key));
+  if (old) {
+    old.lastAccess = Date.now();
+    if (generation === clearGeneration) void enqueue(() => persist(kind, old)).catch(() => {});
+  }
+  return old ?? null;
+}
+
+export const getCachedFile = (key: string) => readBlob(FILE_STORE, key);
+export const getCachedTtsChunk = (key: string) => readBlob(TTS_STORE, key);
+export const putCachedFile = (file: Omit<CachedFile, "lastAccess">) =>
+  enqueue(() => persist(FILE_STORE, { ...file, lastAccess: Date.now() })).catch(() => {});
+export const putCachedTtsChunk = (chunk: Omit<CachedTtsChunk, "lastAccess">) =>
+  enqueue(() => persist(TTS_STORE, { ...chunk, lastAccess: Date.now() })).catch(() => {});
 
 export async function listCachedFiles(): Promise<CachedFile[]> {
-  const all = await tx<CachedFile[]>(FILE_STORE, "readonly", (s) => s.getAll());
-  return (all || []).sort((a, b) => b.lastAccess - a.lastAccess);
-}
-
-export async function deleteCachedFile(key: string): Promise<void> {
-  await tx(FILE_STORE, "readwrite", (s) => s.delete(key));
-}
-
-export async function clearCachedFiles(): Promise<void> {
-  await tx(FILE_STORE, "readwrite", (s) => s.clear());
-}
-
-// ── TTS 音频块缓存 ────────────────────────────────────
-export async function getCachedTtsChunk(
-  key: string
-): Promise<CachedTtsChunk | null> {
-  const chunk = await tx<CachedTtsChunk>(TTS_STORE, "readonly", (s) =>
-    s.get(key)
-  );
-  if (chunk) {
-    void tx(TTS_STORE, "readwrite", (s) =>
-      s.put({ ...chunk, lastAccess: Date.now() })
+  await mutations;
+  const keys = new Set(await tx<IDBValidKey[]>(FILE_STORE, "readonly", s => s.getAllKeys()) ?? []);
+  if (isSqlAvailable()) {
+    const rows = await (await getDb()).select<{ cache_key: string }[]>(
+      "SELECT cache_key FROM book_blob_cache WHERE kind='files' ORDER BY last_access DESC",
     );
+    rows.forEach(row => keys.add(row.cache_key));
   }
-  return chunk;
+  const files: CachedFile[] = [];
+  for (const key of keys) {
+    const file = await getCachedFile(String(key));
+    if (file) files.push(file);
+  }
+  return files;
 }
 
-export async function putCachedTtsChunk(
-  chunk: Omit<CachedTtsChunk, "lastAccess">
-): Promise<void> {
-  await tx(TTS_STORE, "readwrite", (s) =>
-    s.put({ ...chunk, lastAccess: Date.now() })
-  );
-  await enforceLimit(TTS_STORE, TTS_LIMIT);
+export function deleteCachedFile(key: string) {
+  return enqueue(async () => {
+    if (isSqlAvailable()) await (await getDb()).execute(
+      "DELETE FROM book_blob_cache WHERE kind='files' AND cache_key=$1", [key],
+    );
+    await tx(FILE_STORE, "readwrite", s => s.delete(key));
+  });
+}
+
+export function clearCachedFiles(includeSpeech = false) {
+  clearGeneration++;
+  return enqueue(async () => {
+    if (isSqlAvailable()) await (await getDb()).execute(
+      includeSpeech ? "DELETE FROM book_blob_cache" : "DELETE FROM book_blob_cache WHERE kind='files'",
+    );
+    await tx(FILE_STORE, "readwrite", s => s.clear());
+    if (includeSpeech) await tx(TTS_STORE, "readwrite", s => s.clear());
+  });
 }
 
 /** 稳定的 TTS 缓存键(输入相同 → 命中同一块)。 */

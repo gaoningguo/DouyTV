@@ -28,7 +28,7 @@ CI: `.github/workflows/build.yml` runs the desktop matrix (win/linux/macos-arm64
 - `pages/` — route components, mapped in `App.tsx`. Top-level routes: `/` (Home feed), `/library`, `/live`, `/local`, `/scripts`, `/search`, `/settings/*`, `/detail/:scriptKey/:vodId`, `/play/:scriptKey/:vodId/:playbackIdx/:epIdx`. The `HIDE_NAV_PREFIXES = ["/play","/detail"]` list controls when the side/bottom nav hides.
 - `components/VideoFeed/` — vertical drag-to-snap pager (framer-motion `drag="y"` + snap threshold). Only mounts current ± 1 `VideoPlayer` so HLS manifests can pre-parse for instant playback on swipe.
 - `components/VideoPlayer/` — single 50k-LOC component wrapping hls.js + native `<video>`, including custom controls, gesture handling, and the "re-resolve" fallback used when a URL goes stale.
-- `stores/` — zustand slices. Each store owns its own persistence (mostly `localStorage` under `douytv:*` keys; `library` upgrades to SQLite when running under Tauri and one-shot migrates legacy localStorage rows).
+- `stores/` — zustand slices. Use domain tables or `appStorage` for persistence. Never write application data directly to Web Storage.
 - `hooks/` — `useFeed` (recommendation pipeline), `useDetail`, `useSearch`, `useViewport` (desktop/mobile breakpoint that drives nav choice).
 - `lib/` — `db.ts` (SQLite handle, throws outside Tauri), `proxy.ts` (frontend side of `dyproxy://`), `configFile.ts` (MoonTV-style JSON + base58 subscription parsing), `recommend.ts` (rankAndShuffle), `epg.ts`, `thumbnail.ts`.
 - `source-script/` — the plugin runtime; see below.
@@ -68,8 +68,11 @@ SQL migrations are declared inline in `run()` (`favorites` + `history` tables, w
 
 ### Persistence model
 
-- **localStorage** — anything that needs to survive a refresh without a Tauri shell: scripts (`douytv:scripts`), live channels + subscriptions (`douytv:live-*`), config-file subscriptions (`douytv:config-subscription-*`), proxy settings, sidebar collapsed state, onboarded flag. Keys are all `douytv:` prefixed.
-- **SQLite** (`sqlite:douytv.db` via `tauri-plugin-sql`) — `library` store uses this for favorites + history when `isSqlAvailable()`, with a one-time migration from the legacy `douytv:favorites` / `douytv:history` localStorage arrays. Outside Tauri (web preview), it transparently falls back to localStorage.
+- **Tauri**: SQLite (sqlite:douytv.db via tauri-plugin-sql) is authoritative. Before importing App, initializeAppStorage migrates owned douytv: keys. Use src/lib/appStorage.ts for small settings and legacy records (migration 8). Reads are synchronous; await flushAppStorage before reloading. Growing domain data needs dedicated tables.
+- **Persistent caches**: use src/lib/cache.ts with a namespace, key, TTL and count/byte budgets (app_cache, migrations 9–10). Read on demand, never preload or include caches in backups/WebDAV. EPUB/PDF and TTS use book_blob_cache (migration 11) with binary IPC and lazy IndexedDB migration.
+- **Temporary results**: use src/lib/hotCache.ts for serializable hot data (Rust TTL/LRU, 32 MiB). Keep in-flight promises, compiled functions and UI state in the frontend. sessionStorage is only for transient UI restoration.
+- **Browser preview only**: settings use localStorage, JSON caches use bounded memory and binary caches use IndexedDB. Do not fall back to Web Storage on Tauri database errors.
+- Existing `library` SQLite tables store favorites + history, with a one-time migration from legacy `douytv:favorites` / `douytv:history` arrays.
 
 Both layers merge rather than overwrite on hydrate — see `mergeFavorites` / `mergeHistory` in `stores/library.ts` — because users can interact (toggle a favorite) before the async hydrate completes, and a naive `set` would clobber the in-flight change.
 

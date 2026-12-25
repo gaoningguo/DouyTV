@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { NavLink, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import {
@@ -27,12 +28,12 @@ const STORAGE_KEY = "douytv:sidenav-expanded";
 
 /**
  * PC 侧边导航 — 可收缩（图标 only 56px / 展开 192px）。
- * 折叠状态持久化到 localStorage。
+ * 折叠状态持久化到 appStorage。
  */
 export default function SideNav() {
   const [expanded, setExpanded] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY) !== "0";
+      return appStorage.getItem(STORAGE_KEY) !== "0";
     } catch {
       return true;
     }
@@ -41,7 +42,7 @@ export default function SideNav() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, expanded ? "1" : "0");
+      appStorage.setItem(STORAGE_KEY, expanded ? "1" : "0");
     } catch {
       /* ignore */
     }

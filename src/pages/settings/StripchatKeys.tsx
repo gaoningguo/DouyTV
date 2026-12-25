@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * Stripchat Mouflon 解扰密钥管理。
  *
@@ -27,7 +28,7 @@ export interface MouflonKeyPair {
 
 export function loadKeysFromStorage(): MouflonKeyPair[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -107,7 +108,7 @@ export default function SettingsStripchatKeys() {
     const parsed = parseKeysText(text);
     setKeys(parsed);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+      appStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
     } catch {
       /* private mode */
     }
@@ -121,7 +122,7 @@ export default function SettingsStripchatKeys() {
     setText("");
     setKeys([]);
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      appStorage.removeItem(STORAGE_KEY);
     } catch {}
     await syncKeysToRust([]);
   };
@@ -207,7 +208,7 @@ export default function SettingsStripchatKeys() {
           解扰分片名。pkey 任意一个加进 URL 就能让 CDN 不发广告,但解扰必须 pkey 和 pdkey 配对。
           <br />
           <strong className="text-cream-dim">不持久化到 Rust:</strong> 密钥只存浏览器
-          localStorage,应用启动时会自动同步到后端解扰器。
+          本地数据库,应用启动时会自动同步到后端解扰器。
         </div>
       </section>
     </SettingsSubPageLayout>

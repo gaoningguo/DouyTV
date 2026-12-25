@@ -281,47 +281,118 @@ fn kugou_track(agent: &ureq::Agent, song: &Candidate, enable_flac: bool) -> Resu
 
 // ───────────────────────── 咪咕 migu ─────────────────────────
 
-const MIGU_HEADERS: &[(&str, &str)] = &[
-    ("origin", "http://music.migu.cn/"),
-    ("referer", "http://m.music.migu.cn/v3/"),
-    ("channel", "0146921"),
+const MIGU_SEARCH_HEADERS: &[(&str, &str)] = &[
+    ("origin", "https://h5.nf.migu.cn"),
+    ("referer", "https://h5.nf.migu.cn/"),
+    ("user-agent", "Android_migu"),
+    ("version", "6.8.8"),
+    ("channel", "014021I"),
+    ("subchannel", "014021I"),
 ];
 
-fn migu_search(agent: &ureq::Agent, keyword: &str) -> Result<Vec<Candidate>, String> {
+const MIGU_PLAY_HEADERS: &[(&str, &str)] = &[
+    ("channel", "014000D"),
+    ("token", ""),
+];
+
+fn migu_search(agent: &ureq::Agent, req: &UnblockRequest) -> Result<Vec<Candidate>, String> {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("text", &keyword_of(req))
+        .append_pair("pageNo", "1")
+        .append_pair("pageSize", "20")
+        .append_pair("isCopyright", "1")
+        .append_pair("sort", "1")
+        .append_pair(
+            "searchSwitch",
+            r#"{"song":1,"album":0,"singer":0,"tagSong":1,"mvSong":0,"bestShow":1}"#,
+        );
     let url = format!(
-        "https://m.music.migu.cn/migu/remoting/scr_search_tag?keyword={}&type=2&rows=20&pgc=1",
-        urlencoding(keyword)
+        "https://c.musicapp.migu.cn/v1.0/content/search_all.do?{}",
+        query.finish()
     );
-    let json = get_json(agent, &url, MIGU_HEADERS)?;
-    let musics = json
-        .get("musics")
-        .and_then(|a| a.as_array())
+    let json = get_json(agent, &url, MIGU_SEARCH_HEADERS)?;
+    let songs = json
+        .get("songResultData")
+        .and_then(|v| v.get("result"))
+        .and_then(|v| v.as_array())
         .ok_or_else(|| "migu: no result".to_string())?;
-    let mut out = Vec::new();
-    for item in musics {
-        let id = item.get("id").map(json_to_string).unwrap_or_default();
-        if id.is_empty() {
-            continue;
-        }
-        // server 的 migu format 不含 duration，select 总取第一条，故 duration_ms 留 None。
-        out.push(Candidate { id, duration_ms: None, album_id: None, id_hq: None, id_sq: None });
-    }
-    Ok(out)
+
+    // Match on returned metadata as UNM's select() does, then preserve the
+    // remaining candidates as fallbacks if the best match has no playable tier.
+    let mut ranked: Vec<(u8, u64, Candidate)> = songs
+        .iter()
+        .filter_map(|song| {
+            let id = song.get("id").map(json_to_string).unwrap_or_default();
+            if id.is_empty() {
+                return None;
+            }
+            let title = song.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let artists = song
+                .get("singers")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.get("name").and_then(|v| v.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            let duration_ms = song
+                .get("length")
+                .or_else(|| song.get("duration"))
+                .and_then(json_as_u64)
+                .map(|duration| if duration < 1000 { duration * 1000 } else { duration });
+            let title_match = normalize_match_text(title) == normalize_match_text(&req.name);
+            let artist_match = normalize_match_text(&artists)
+                .contains(&normalize_match_text(&req.artist));
+            let duration_delta = match (duration_ms, req.duration_ms) {
+                (Some(found), Some(wanted)) => found.abs_diff(wanted),
+                _ => u64::MAX,
+            };
+            let duration_match = duration_delta < 5000;
+            let rank = if title_match && artist_match && duration_match {
+                0
+            } else if title_match && artist_match {
+                1
+            } else if title_match {
+                2
+            } else {
+                3
+            };
+            Some((rank, duration_delta, Candidate {
+                id,
+                duration_ms,
+                album_id: None,
+                id_hq: None,
+                id_sq: None,
+            }))
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, delta, _)| (*rank, *delta));
+    Ok(ranked.into_iter().map(|(_, _, candidate)| candidate).collect())
+}
+
+fn normalize_match_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn migu_track(agent: &ureq::Agent, id: &str, enable_flac: bool) -> Result<String, String> {
     // 音质从高到低试。enable_flac 时含无损 SQ,否则从 HQ 起。
     // 照 server migu.track:['ZQ24','SQ','HQ','PQ'].slice(ENABLE_FLAC?0:2)。
-    let tones: &[&str] = if enable_flac {
-        &["ZQ24", "SQ", "HQ", "PQ"]
-    } else {
-        &["HQ", "PQ"]
-    };
+    let tones: &[&str] = &["ZQ24", "SQ", "HQ", "PQ"];
+    let tones = if enable_flac { tones } else { &tones[2..] };
     for tone in tones {
         let url = format!(
-            "https://app.c.nf.migu.cn/MIGUM2.0/strategy/listen-url/v2.4?netType=01&resourceType=2&songId={id}&toneFlag={tone}"
+            "https://app.c.nf.migu.cn/MIGUM2.0/strategy/listen-url/v2.4?netType=01&resourceType=E&songId={}&toneFlag={tone}",
+            urlencoding(id)
         );
-        if let Ok(json) = get_json(agent, &url, MIGU_HEADERS) {
+        if let Ok(json) = get_json(agent, &url, MIGU_PLAY_HEADERS) {
             let data = json.get("data");
             let fmt = data
                 .and_then(|d| d.get("audioFormatType"))
@@ -462,7 +533,7 @@ fn match_one_source(
             kugou_track(agent, picked, enable_flac)
         }
         "migu" => {
-            let list = migu_search(agent, keyword)?;
+            let list = migu_search(agent, req)?;
             let picked = select(&list, req.duration_ms).ok_or_else(|| "no match".to_string())?;
             migu_track(agent, &picked.id, enable_flac)
         }

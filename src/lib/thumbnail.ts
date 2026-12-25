@@ -1,3 +1,4 @@
+import { readHot, writeHot } from "@/lib/hotCache";
 /**
  * 浏览器内对本地/远程视频抽取首帧作为缩略图。
  * 使用：HTMLVideoElement 元素加载 + currentTime seek + canvas drawImage。
@@ -131,21 +132,10 @@ export class ThumbnailQueue {
   }
 }
 
-/** sessionStorage 内缓存（key = url），避免同一会话内重复抽帧。 */
-const SESSION_PREFIX = "douytv:thumb:";
-
-export function readCachedThumb(url: string): string | undefined {
-  try {
-    return sessionStorage.getItem(SESSION_PREFIX + url) ?? undefined;
-  } catch {
-    return undefined;
-  }
+export function readCachedThumb(key: string) {
+  return readHot<string>("thumb:" + key);
 }
 
-export function writeCachedThumb(url: string, dataUrl: string) {
-  try {
-    sessionStorage.setItem(SESSION_PREFIX + url, dataUrl);
-  } catch {
-    /* quota exceeded — ignore */
-  }
+export function writeCachedThumb(key: string, dataUrl: string) {
+  return writeHot("thumb:" + key, dataUrl, 60 * 60 * 1000);
 }

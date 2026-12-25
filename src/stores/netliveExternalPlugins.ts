@@ -1,8 +1,9 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 外部网络直播插件管理 store。
  *
  * 职责：
- *   - 持久化插件描述符到 localStorage
+ *   - 持久化插件描述符到 appStorage
  *   - hydrate 时编译已启用的插件并注册到 registry
  *   - 提供 add / remove / enable / disable / update 操作
  */
@@ -32,7 +33,7 @@ const unregisterMap = new Map<string, () => void>();
 
 function persist(plugins: NetLivePluginDescriptor[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(plugins));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(plugins));
   } catch {
     // quota exceeded — silent
   }
@@ -40,7 +41,7 @@ function persist(plugins: NetLivePluginDescriptor[]) {
 
 function loadFromStorage(): NetLivePluginDescriptor[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     return JSON.parse(raw) as NetLivePluginDescriptor[];
   } catch {

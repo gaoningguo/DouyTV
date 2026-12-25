@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import {
   useCallback,
   useEffect,
@@ -381,8 +382,8 @@ export default function Music() {
   useEffect(() => {
     hydrate();
     hydrateDownloads();
-    // Load recent searches from localStorage
-    const saved = localStorage.getItem("douytv:music-recent-searches");
+    // Load recent searches from appStorage
+    const saved = appStorage.getItem("douytv:music-recent-searches");
     if (saved) {
       try {
         setRecentSearches(JSON.parse(saved));
@@ -397,14 +398,14 @@ export default function Music() {
     if (!trimmed) return;
     setRecentSearches((prev) => {
       const updated = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 10);
-      localStorage.setItem("douytv:music-recent-searches", JSON.stringify(updated));
+      appStorage.setItem("douytv:music-recent-searches", JSON.stringify(updated));
       return updated;
     });
   }, []);
 
   const clearRecentSearches = useCallback(() => {
     setRecentSearches([]);
-    localStorage.removeItem("douytv:music-recent-searches");
+    appStorage.removeItem("douytv:music-recent-searches");
   }, []);
 
   useEffect(() => {

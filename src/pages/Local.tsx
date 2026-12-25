@@ -51,23 +51,18 @@ export default function Local() {
     queueRef.current = queue;
     const targets = videos.slice(0, THUMB_LIMIT);
 
-    const next: Record<string, string> = {};
+    let cancelled = false;
+    setThumbs({});
     for (const v of targets) {
       const url = isTauri ? convertFileSrc(v.path) : `file:///${v.path}`;
-      const cached = readCachedThumb(url);
-      if (cached) next[v.path] = cached;
-    }
-    if (Object.keys(next).length > 0) {
-      setThumbs((prev) => ({ ...prev, ...next }));
-    }
-
-    for (const v of targets) {
-      const url = isTauri ? convertFileSrc(v.path) : `file:///${v.path}`;
-      if (readCachedThumb(url)) continue;
+      const key = JSON.stringify([v.path, v.size, v.modified]);
       queue.enqueue(async () => {
         try {
-          const dataUrl = await captureFirstFrame(url);
-          writeCachedThumb(url, dataUrl);
+          const cached = await readCachedThumb(key);
+          if (cancelled) return;
+          const dataUrl = cached ?? await captureFirstFrame(url);
+          if (cancelled) return;
+          if (!cached) void writeCachedThumb(key, dataUrl);
           setThumbs((prev) =>
             prev[v.path] ? prev : { ...prev, [v.path]: dataUrl }
           );
@@ -80,6 +75,7 @@ export default function Local() {
     }
 
     return () => {
+      cancelled = true;
       queue.cancel();
     };
   }, [videos]);

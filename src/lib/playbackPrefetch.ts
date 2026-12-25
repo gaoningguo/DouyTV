@@ -1,3 +1,4 @@
+import { readHot, writeHot } from "@/lib/hotCache";
 /**
  * 播放预解析缓存 —— 让「下一集 / 下一条」切换丝滑。
  *
@@ -19,16 +20,12 @@ import type {
 const RESOLVE_TTL = 5 * 60 * 1000;
 const DETAIL_TTL = 10 * 60 * 1000;
 
-interface Entry<T> {
-  at: number;
-  ttl: number;
-  promise: Promise<T>;
-  value?: T;
-  error?: boolean;
-}
-
-const resolveCache = new Map<string, Entry<ScriptResolveResult>>();
-const detailCache = new Map<string, Entry<ScriptDetailResult>>();
+// Keep promises and a small synchronous peek window in JS. The shared Rust
+// cache owns settled responses; copying a hit must not extend a signed URL's TTL.
+type Resolved = { value: ScriptResolveResult; expires: number };
+const recent = new Map<string, Resolved>();
+const resolving = new Map<string, Promise<ScriptResolveResult>>();
+const details = new Map<string, Promise<ScriptDetailResult>>();
 
 interface ResolveArgs {
   playUrl: string;
@@ -37,11 +34,7 @@ interface ResolveArgs {
 }
 
 function resolveKey(desc: ScriptDescriptor, a: ResolveArgs): string {
-  return `${desc.key}|${a.sourceId ?? ""}|${a.playUrl}`;
-}
-
-function fresh<T>(e: Entry<T> | undefined): e is Entry<T> {
-  return !!e && !e.error && Date.now() - e.at < e.ttl;
+  return "resolved:" + JSON.stringify([desc.key, desc.updatedAt, desc.installedAt, a.sourceId, a.playUrl]);
 }
 
 /** 同步窥探已缓存的解析结果（仅返回已 settle 的值）—— usePlayback 用它避免 RESOLVING 闪烁。 */
@@ -49,8 +42,8 @@ export function peekResolved(
   desc: ScriptDescriptor,
   a: ResolveArgs
 ): ScriptResolveResult | undefined {
-  const e = resolveCache.get(resolveKey(desc, a));
-  return fresh(e) && e.value ? e.value : undefined;
+  const e = recent.get(resolveKey(desc, a));
+  return e && e.expires > Date.now() ? e.value : undefined;
 }
 
 /** 拿解析结果：命中新鲜缓存（含 in-flight 去重）直接复用，否则解析并写缓存。 */
@@ -59,24 +52,24 @@ export function getResolved(
   a: ResolveArgs
 ): Promise<ScriptResolveResult> {
   const key = resolveKey(desc, a);
-  const cached = resolveCache.get(key);
-  if (fresh(cached)) return cached.promise;
-  const entry: Entry<ScriptResolveResult> = {
-    at: Date.now(),
-    ttl: RESOLVE_TTL,
-    promise: Promise.resolve({ url: a.playUrl }),
-  };
-  entry.promise = callResolvePlayUrl(desc, a)
-    .then((v) => {
-      entry.value = v;
-      return v;
-    })
-    .catch((err) => {
-      entry.error = true;
-      throw err;
-    });
-  resolveCache.set(key, entry);
-  return entry.promise;
+  const hit = peekResolved(desc, a);
+  if (hit) return Promise.resolve(hit);
+  const pending = resolving.get(key);
+  if (pending) return pending;
+  const task = (async () => {
+    let entry = await readHot<Resolved>(key);
+    if (!entry || entry.expires <= Date.now()) {
+      const value = await callResolvePlayUrl(desc, a);
+      entry = { value, expires: Date.now() + RESOLVE_TTL };
+      void writeHot(key, entry, RESOLVE_TTL);
+    }
+    recent.delete(key);
+    recent.set(key, entry);
+    if (recent.size > 16) recent.delete(recent.keys().next().value!);
+    return entry.value;
+  })().finally(() => resolving.delete(key));
+  resolving.set(key, task);
+  return task;
 }
 
 /** 预取解析（fire-and-forget）。反复调用因去重而廉价。 */
@@ -89,25 +82,18 @@ export function getDetailCached(
   desc: ScriptDescriptor,
   vodId: string
 ): Promise<ScriptDetailResult> {
-  const key = `${desc.key}|${vodId}`;
-  const cached = detailCache.get(key);
-  if (fresh(cached)) return cached.promise;
-  const entry: Entry<ScriptDetailResult> = {
-    at: Date.now(),
-    ttl: DETAIL_TTL,
-    promise: Promise.resolve({} as ScriptDetailResult),
-  };
-  entry.promise = callDetail(desc, { id: vodId })
-    .then((v) => {
-      entry.value = v;
-      return v;
-    })
-    .catch((err) => {
-      entry.error = true;
-      throw err;
-    });
-  detailCache.set(key, entry);
-  return entry.promise;
+  const key = "detail:" + JSON.stringify([desc.key, desc.updatedAt, desc.installedAt, vodId]);
+  const pending = details.get(key);
+  if (pending) return pending;
+  const task = (async () => {
+    const cached = await readHot<ScriptDetailResult>(key);
+    if (cached) return cached;
+    const value = await callDetail(desc, { id: vodId });
+    void writeHot(key, value, DETAIL_TTL);
+    return value;
+  })().finally(() => details.delete(key));
+  details.set(key, task);
+  return task;
 }
 
 function firstPlayableEpisodeArgs(

@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * NetLive per-platform 代理覆盖 store。
  *
@@ -36,7 +37,7 @@ interface NetliveProxyStore {
 
 function loadFromStorage(): Partial<Record<NetLivePlatformId, NetliveProxyMode>> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return {};
@@ -55,7 +56,7 @@ function persistToStorage(
   overrides: Partial<Record<NetLivePlatformId, NetliveProxyMode>>,
 ) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
   } catch {
     /* private mode */
   }

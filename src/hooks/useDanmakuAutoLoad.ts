@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 弹幕自动加载 hook —— 全屏播放页 /play 和详情页内嵌播放器共用。
  *
@@ -7,7 +8,7 @@
  *   2) 没记忆时 fallback searchAnime(title) 取第一个结果 + 当前集；
  *   3) 用户随时可在 DanmakuPanel 里换源（handleSelect）。
  *
- * 显示开关（danmakuVisible）跨视频跨重启持久化在 localStorage["douytv:player-danmaku-visible"]。
+ * 显示开关（danmakuVisible）跨视频跨重启持久化在 appStorage["douytv:player-danmaku-visible"]。
  */
 import { useEffect, useMemo, useState } from "react";
 import { useDanmakuStore } from "@/stores/danmaku";
@@ -25,7 +26,7 @@ const VISIBLE_KEY = "douytv:player-danmaku-visible";
 
 function readVisible(): boolean {
   try {
-    const v = localStorage.getItem(VISIBLE_KEY);
+    const v = appStorage.getItem(VISIBLE_KEY);
     return v == null ? true : v === "1" || v === "true";
   } catch {
     return true;
@@ -72,7 +73,7 @@ export function useDanmakuAutoLoad(
 
   useEffect(() => {
     try {
-      localStorage.setItem(VISIBLE_KEY, danmakuVisible ? "1" : "0");
+      appStorage.setItem(VISIBLE_KEY, danmakuVisible ? "1" : "0");
     } catch {
       /* private */
     }

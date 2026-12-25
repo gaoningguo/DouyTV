@@ -13,12 +13,16 @@ use url::Url;
 mod amateurtv_ws;
 mod cf_cookies;
 mod fc2_ws;
+mod database;
+mod blob_cache;
+mod hot_cache;
 mod mfc_ws;
 mod mouflon;
 mod music_unblock;
 mod netease;
 mod sample_aes_proxy;
 mod stream_proxy;
+mod telegram;
 mod ts_mp4;
 
 /// 把 cookie jar 里命中的 cookie 合并进请求头。
@@ -2950,9 +2954,8 @@ fn setup_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let migrations = vec![
+fn migrations() -> Vec<Migration> {
+    vec![
         Migration {
             version: 1,
             description: "create favorites and history tables",
@@ -3119,15 +3122,44 @@ pub fn run() {
             ",
             kind: MigrationKind::Up,
         },
-    ];
+        Migration {
+            version: 8,
+            description: "persist frontend storage in sqlite",
+            sql: "CREATE TABLE IF NOT EXISTS app_storage (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 9,
+            description: "add bounded persistent cache table",
+            sql: "CREATE TABLE IF NOT EXISTS app_cache (namespace TEXT NOT NULL, cache_key TEXT NOT NULL, value TEXT NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(namespace, cache_key)); CREATE INDEX IF NOT EXISTS idx_app_cache_expiry ON app_cache(expires_at);",
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 10,
+            description: "account for cache bytes and index namespace pruning",
+            sql: "
+                ALTER TABLE app_cache ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0;
+                UPDATE app_cache SET byte_size = length(CAST(value AS BLOB)) + length(CAST(cache_key AS BLOB));
+                CREATE INDEX idx_app_cache_recent ON app_cache(namespace, updated_at);
+            ",
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 11,
+            description: "bounded binary book and speech cache",
+            sql: include_str!("blob_cache.sql"),
+            kind: MigrationKind::Up,
+        },
+    ]
+}
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
     tauri::Builder::default()
+        .manage(hot_cache::HotCache::default())
+        .manage(telegram::TelegramState::default())
         .plugin(tauri_plugin_fs::init())
-        .plugin(
-            tauri_plugin_sql::Builder::default()
-                .add_migrations("sqlite:douytv.db", migrations)
-                .build(),
-        )
+        .plugin(tauri_plugin_sql::Builder::default().build())
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -3143,6 +3175,16 @@ pub fn run() {
             // 启动本地流式 HTTP 代理（FLV / MPEG-TS 直播用）
             stream_proxy::start();
             Ok(())
+        })
+        .register_asynchronous_uri_scheme_protocol("tgstream", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().trim_matches('/').to_string();
+            let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_string);
+            let method = request.method().clone();
+            tauri::async_runtime::spawn(async move {
+                let result = telegram::telegram_stream_response(&app, &path, range.as_deref(), method == tauri::http::Method::HEAD).await;
+                responder.respond(result);
+            });
         })
         .register_asynchronous_uri_scheme_protocol("dyproxy", |_ctx, request, responder| {
             // IPC 闭包立即返回；ureq 同步等待全部丢到 spawn_blocking。
@@ -3458,6 +3500,12 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            database::open_database,
+            blob_cache::book_blob_get,
+            blob_cache::book_blob_put,
+            hot_cache::hot_cache_get,
+            hot_cache::hot_cache_put,
+            hot_cache::hot_cache_clear,
             script_http,
             script_http_h2,
             script_http_bytes,
@@ -3485,7 +3533,15 @@ pub fn run() {
             mfc_list_online,
             mfc_diagnose,
             music_unblock::music_unblock,
-            netease::netease_request
+            netease::netease_request,
+            telegram::telegram_request_code,
+            telegram::telegram_sign_in,
+            telegram::telegram_check_password,
+            telegram::telegram_logout,
+            telegram::telegram_index_channels,
+            telegram::telegram_search,
+            telegram::telegram_stream_url,
+            telegram::telegram_list_channels
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

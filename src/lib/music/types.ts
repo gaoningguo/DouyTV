@@ -131,6 +131,7 @@ export interface MusicHistoryRecord extends MusicSong {
 }
 
 export interface MusicDiscoveryBoard {
+  inline?: boolean;
   id: string;
   name: string;
   source: MusicPlatform;

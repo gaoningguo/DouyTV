@@ -1,3 +1,4 @@
+import { readHot, writeHot } from "@/lib/hotCache";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // OPDS Atom feed 目录客户端 —— 移植自 MoonTVPlus src/lib/opds.client.ts。
 //
@@ -9,7 +10,7 @@
 //     绕 CORS,自动按 charset 解码)。
 //   - Basic Auth `Buffer.from().toString('base64')` → `b64encode`(浏览器可用,支持非 ASCII)。
 //   - 封面代理 `/api/books/file?...` 服务端路由 → 前端 `wrapImage`(dyproxy /proxy/image)。
-//   - 配置来自 book config(localStorage)而非服务端 getConfig()/env。
+//   - 配置来自 book config(appStorage)而非服务端 getConfig()/env。
 
 import * as cheerio from 'cheerio';
 import { readingFetchText } from '@/lib/reading/net';
@@ -62,8 +63,6 @@ interface ParsedFeed {
 }
 
 const DEFAULT_TIMEOUT_MS = 20000;
-const feedCache = new Map<string, { expiresAt: number; data: ParsedFeed }>();
-const sourceCapabilityCache = new Map<string, { expiresAt: number; data: BookSourceCapabilities }>();
 const SOURCE_CAPABILITY_SUCCESS_TTL_MS = 6 * 60 * 60 * 1000;
 const SOURCE_CAPABILITY_FAILURE_TTL_MS = 30 * 1000;
 
@@ -385,13 +384,13 @@ async function resolveSearchTargetUrl(source: BookSource, q: string): Promise<st
 async function getFeed(source: BookSource, href?: string): Promise<ParsedFeed> {
   const target = normalizeUrl(source.url, href || source.url);
   const cacheKey = `${source.id}|${target}`;
-  const cached = feedCache.get(cacheKey);
+  const cached = await readHot<ParsedFeed>("opds:feed:" + cacheKey);
   const { cacheTTL } = await resolveOPDSConfig();
-  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  if (cached) return cached;
 
   const xml = await fetchText(target, buildHeaders(source));
   const data = parseFeed(xml, target);
-  feedCache.set(cacheKey, { data, expiresAt: Date.now() + cacheTTL });
+  void writeHot("opds:feed:" + cacheKey, data, cacheTTL);
   return data;
 }
 
@@ -403,7 +402,9 @@ async function getSourceById(sourceId: string): Promise<BookSource> {
 }
 
 async function detectCapabilities(source: BookSource): Promise<BookSourceCapabilities> {
-  const cached = sourceCapabilityCache.get(source.id);
+  const key = "opds:capabilities:" + JSON.stringify([source.id, source.url]);
+  // Retain a stale success for up to a day if a capability refresh fails.
+  const cached = await readHot<{ data: BookSourceCapabilities; expiresAt: number }>(key);
   const now = Date.now();
   if (cached && cached.expiresAt > now) return cached.data;
 
@@ -427,7 +428,7 @@ async function detectCapabilities(source: BookSource): Promise<BookSourceCapabil
       lastCheckedAt: now,
     };
 
-    sourceCapabilityCache.set(source.id, { data, expiresAt: now + SOURCE_CAPABILITY_SUCCESS_TTL_MS });
+    void writeHot(key, { data, expiresAt: now + SOURCE_CAPABILITY_SUCCESS_TTL_MS }, 86400000);
     return data;
   } catch (error) {
     const failureData: BookSourceCapabilities = {
@@ -441,11 +442,11 @@ async function detectCapabilities(source: BookSource): Promise<BookSourceCapabil
     };
 
     if (cached?.data && !cached.data.lastError) {
-      sourceCapabilityCache.set(source.id, { data: cached.data, expiresAt: now + SOURCE_CAPABILITY_FAILURE_TTL_MS });
+      void writeHot(key, { data: cached.data, expiresAt: now + SOURCE_CAPABILITY_FAILURE_TTL_MS }, 86400000);
       return cached.data;
     }
 
-    sourceCapabilityCache.set(source.id, { data: failureData, expiresAt: now + SOURCE_CAPABILITY_FAILURE_TTL_MS });
+    void writeHot(key, { data: failureData, expiresAt: now + SOURCE_CAPABILITY_FAILURE_TTL_MS }, SOURCE_CAPABILITY_FAILURE_TTL_MS);
     return failureData;
   }
 }

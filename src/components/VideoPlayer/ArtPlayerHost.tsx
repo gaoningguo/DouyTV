@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * ArtPlayer 5 wrapper — DouyTV 的新 VideoPlayer 底座。
  *
@@ -138,7 +139,7 @@ export const AUTO_NEXT_KEY = "douytv:player-auto-next";
 /** 读「自动连播下一集」偏好（默认 true）。Play / Detail 在 onEnded 里调它。 */
 export function readAutoNext(): boolean {
   try {
-    return localStorage.getItem(AUTO_NEXT_KEY) !== "0";
+    return appStorage.getItem(AUTO_NEXT_KEY) !== "0";
   } catch {
     return true;
   }
@@ -161,7 +162,7 @@ function getBufferConfig(strategy: BufferStrategy) {
 
 function readNumberPref(key: string, fallback: number, min: number, max: number): number {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (raw == null) return fallback;
     const n = Number(raw);
     if (!Number.isFinite(n)) return fallback;
@@ -173,7 +174,7 @@ function readNumberPref(key: string, fallback: number, min: number, max: number)
 
 function writeNumberPref(key: string, value: number) {
   try {
-    localStorage.setItem(key, String(value));
+    appStorage.setItem(key, String(value));
   } catch {
     /* private */
   }
@@ -207,7 +208,7 @@ function detectArtType(item: MediaItem): string | undefined {
 
 function readBufferStrategy(): BufferStrategy {
   try {
-    const v = localStorage.getItem(BUFFER_KEY);
+    const v = appStorage.getItem(BUFFER_KEY);
     if (v === "low" || v === "medium" || v === "high" || v === "ultra") return v;
   } catch {
     /* private mode */
@@ -217,7 +218,7 @@ function readBufferStrategy(): BufferStrategy {
 
 function readFilterAds(): boolean {
   try {
-    return localStorage.getItem(FILTER_ADS_KEY) !== "0";
+    return appStorage.getItem(FILTER_ADS_KEY) !== "0";
   } catch {
     return true;
   }
@@ -225,7 +226,7 @@ function readFilterAds(): boolean {
 
 function readSkipMarks(itemId: string): { intro?: number; outro?: number } {
   try {
-    const raw = localStorage.getItem(`douytv:skip-marks:${itemId}`);
+    const raw = appStorage.getItem(`douytv:skip-marks:${itemId}`);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return {
@@ -239,7 +240,7 @@ function readSkipMarks(itemId: string): { intro?: number; outro?: number } {
 
 function writeSkipMarks(itemId: string, marks: { intro?: number; outro?: number }) {
   try {
-    localStorage.setItem(`douytv:skip-marks:${itemId}`, JSON.stringify(marks));
+    appStorage.setItem(`douytv:skip-marks:${itemId}`, JSON.stringify(marks));
   } catch {
     /* private mode */
   }
@@ -920,7 +921,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
             onSwitch(item) {
               const newVal = !item.switch;
               try {
-                localStorage.setItem(FILTER_ADS_KEY, newVal ? "1" : "0");
+                appStorage.setItem(FILTER_ADS_KEY, newVal ? "1" : "0");
               } catch {
                 /* private */
               }
@@ -936,7 +937,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
             onSwitch(item) {
               const newVal = !item.switch;
               try {
-                localStorage.setItem(AUTO_NEXT_KEY, newVal ? "1" : "0");
+                appStorage.setItem(AUTO_NEXT_KEY, newVal ? "1" : "0");
               } catch {
                 /* private */
               }
@@ -980,7 +981,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
                 ),
                 onSelect(it) {
                   try {
-                    localStorage.setItem(BUFFER_KEY, String(it.value));
+                    appStorage.setItem(BUFFER_KEY, String(it.value));
                   } catch {
                     /* private */
                   }
@@ -1032,7 +1033,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
         }
       });
 
-      // 静音 + 音量同步：写回 localStorage 跨视频生效
+      // 静音 + 音量同步：写回 appStorage 跨视频生效
       art.on("video:volumechange", () => {
         onMutedChange?.(art.muted);
         writeNumberPref(VOLUME_KEY, art.volume);

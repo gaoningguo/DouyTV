@@ -1,3 +1,4 @@
+import { readHot, writeHot } from "@/lib/hotCache";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Legado 书源规则引擎 —— 移植自 MoonTVPlus src/lib/legado.client.ts。
 //
@@ -8,7 +9,7 @@
 //   - `@xmldom/xmldom` + `xpath`           → WebView 原生 DOMParser + document.evaluate
 //   - 服务端 `fetch`(无 CORS)              → readingFetchText(走 Rust script_http_bytes,GBK 解码)
 //   - `validateProxyUrlServerSide`(SSRF)   → 本地应用无服务端可保护,降级为 isHttpUrl
-//   - `getConfig()`(admin+env 书源)        → config.ts 的 resolveLegadoSources(localStorage)
+//   - `getConfig()`(admin+env 书源)        → config.ts 的 resolveLegadoSources(appStorage)
 //   - `/api/books/image` 图片代理           → dyproxy wrapImage(带 UA/Referer)
 //
 // 导出名对齐 DouyTV 侧已有调用:`legadoClient` 实例 + `normalizeImportedLegadoSources`。
@@ -55,11 +56,6 @@ const DEFAULT_TIMEOUT_MS = 20000;
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
 const DEFAULT_LEGADO_SEARCH_PAGES = 5;
 const LEGADO_CACHE_TTL_MS = 10 * 60 * 1000;
-const textCache = new Map<string, { expiresAt: number; data: string }>();
-const searchCache = new Map<string, { expiresAt: number; data: BookListItem[] }>();
-const detailCache = new Map<string, { expiresAt: number; data: BookDetail }>();
-const tocCache = new Map<string, { expiresAt: number; data: BookChapter[] }>();
-const chapterCache = new Map<string, { expiresAt: number; data: BookChapterContent }>();
 
 interface RequestOptions {
   url: string;
@@ -1139,7 +1135,7 @@ function proxyChapterImages(content: string, source: BookSource) {
 }
 
 // 原项目从 admin config + env(OPDS_ENABLED / LEGADO_SOURCES_JSON)拿书源;
-// DouyTV 无服务端,书源全部来自 config.ts 读的 localStorage(手动书源 + 订阅展开)。
+// DouyTV 无服务端,书源全部来自 config.ts 读的 appStorage(手动书源 + 订阅展开)。
 // enabled 恒为 true:只要 store 里有启用的 Legado 书源就算开启,由 UI 控制增删。
 async function resolveLegadoConfig(): Promise<ResolvedLegadoConfig> {
   let sources: BookSource[] = [];
@@ -1242,8 +1238,8 @@ async function fetchText(source: BookSource, url: string): Promise<string> {
   // 降级为基本的 http(s) 协议校验,拦截 file:// / javascript: 之类。
   if (!isHttpUrl(request.url)) throw new Error(`书源地址未通过安全校验: ${request.url}`);
   const cacheKey = `text|${source.id}|${request.method || 'GET'}|${request.url}|${request.body || ''}`;
-  const cached = textCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  const cached = await readHot<string>("legado:" + cacheKey);
+  if (cached !== undefined) return cached;
 
   let lastError: unknown;
   const maxAttempts = Math.max(1, (request.retry ?? 2) + 1);
@@ -1269,7 +1265,7 @@ async function fetchText(source: BookSource, url: string): Promise<string> {
       if (!response.ok) throw new Error(`请求失败: ${response.status}`);
       const text = response.text;
       if (text.length > MAX_TEXT_BYTES) throw new Error('响应内容过大');
-      textCache.set(cacheKey, { data: text, expiresAt: Date.now() + LEGADO_CACHE_TTL_MS });
+      void writeHot("legado:" + cacheKey, text, LEGADO_CACHE_TTL_MS);
       return text;
     } catch (error) {
       lastError = error;
@@ -1426,8 +1422,8 @@ export class LegadoClient {
     if (!rule.searchUrl || !rule.ruleSearch?.bookList) throw new Error('该 Legado 书源不支持搜索');
     const cacheKey = `search|${source.id}|${q}`;
     const { cacheTTL } = await resolveLegadoConfig();
-    const cached = searchCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return { source, results: cached.data };
+    const cached = await readHot<BookListItem[]>("legado:" + cacheKey);
+    if (cached !== undefined) return { source, results: cached };
 
     const results: BookListItem[] = [];
     const seen = new Set<string>();
@@ -1510,7 +1506,7 @@ export class LegadoClient {
       }
       if (pageCount === 0) break;
     }
-    searchCache.set(cacheKey, { data: results, expiresAt: Date.now() + cacheTTL });
+    void writeHot("legado:" + cacheKey, results, cacheTTL);
     return { source, results };
   }
 
@@ -1637,8 +1633,8 @@ export class LegadoClient {
     const detailHref = href || fallback?.detailHref || '';
     const cacheKey = `detail|${source.id}|${detailHref}`;
     const { cacheTTL } = await resolveLegadoConfig();
-    const cached = detailCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return { ...cached.data, ...(!href && fallback ? fallback : {}) };
+    const cached = await readHot<BookDetail>("legado:" + cacheKey);
+    if (cached !== undefined) return { ...cached, ...(!href && fallback ? fallback : {}) };
 
     let detail: BookDetail | null = null;
     if (detailHref && rule.ruleBookInfo) {
@@ -1694,7 +1690,7 @@ export class LegadoClient {
         navigation: [{ title: '目录', href: tocUrl, rel: 'legado:toc', type: 'application/x-legado-chapters+json' }],
       };
     }
-    detailCache.set(cacheKey, { data: detail, expiresAt: Date.now() + cacheTTL });
+    void writeHot("legado:" + cacheKey, detail, cacheTTL);
     return detail;
   }
 
@@ -1704,8 +1700,8 @@ export class LegadoClient {
     if (!rule.ruleToc?.chapterList) throw new Error('该 Legado 书源缺少目录规则');
     const cacheKey = `toc|${source.id}|${tocHref}`;
     const { cacheTTL } = await resolveLegadoConfig();
-    const cached = tocCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    const cached = await readHot<BookChapter[]>("legado:" + cacheKey);
+    if (cached !== undefined) return cached;
 
     const targetUrl = normalizeUrl(sourceBase(source), tocHref);
     const html = await fetchText(source, targetUrl);
@@ -1769,7 +1765,7 @@ export class LegadoClient {
         nextTocUrl = contentFromRule(nextHtml, rule.ruleToc.nextTocUrl, normalizedNext);
       }
     }
-    tocCache.set(cacheKey, { data: chapters, expiresAt: Date.now() + cacheTTL });
+    void writeHot("legado:" + cacheKey, chapters, cacheTTL);
     return chapters;
   }
 
@@ -1779,8 +1775,8 @@ export class LegadoClient {
     if (!rule.ruleContent?.content) throw new Error('该 Legado 书源缺少正文规则');
     const targetUrl = normalizeUrl(sourceBase(source), chapterHref);
     const cacheKey = `chapter|${source.id}|${targetUrl}`;
-    const cached = chapterCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    const cached = await readHot<BookChapterContent>("legado:" + cacheKey);
+    if (cached !== undefined) return cached;
 
     let pageUrl = targetUrl;
     const parts: string[] = [];
@@ -1810,7 +1806,7 @@ export class LegadoClient {
       previousHref: index > 0 ? chapters[index - 1].href : undefined,
       nextHref: index >= 0 && index + 1 < chapters.length ? chapters[index + 1].href : undefined,
     };
-    chapterCache.set(cacheKey, { data: content, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+    void writeHot("legado:" + cacheKey, content, 86400000);
     return content;
   }
 

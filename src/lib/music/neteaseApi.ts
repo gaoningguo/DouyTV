@@ -368,11 +368,11 @@ export async function resolveNeteaseApi(
       headersFor(source)
     );
   } else {
-    payload = await weapiPost("song/enhance/player/url/v1", {
+    payload = await builtinJson("/api/song/enhance/player/url/v1", {
       ids: `[${song.id}]`,
       level,
       encodeType: "flac",
-    });
+    }, "eapi");
   }
   const record = asRecord(payload);
   const data = Array.isArray(record?.data) ? asRecord(record?.data[0]) : asRecord(record?.data);

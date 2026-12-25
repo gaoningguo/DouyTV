@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import { BUILTIN_SCRIPTS } from "@/source-script/builtin";
 import type { ScriptDescriptor } from "@/source-script/types";
@@ -13,7 +14,7 @@ interface ScriptStore {
   uninstall: (key: string) => void;
   toggle: (key: string) => void;
   update: (key: string, patch: Partial<ScriptDescriptor>) => void;
-  /** 批量启用 / 停用 — 单次 persist，避免循环 toggle 多次写 localStorage */
+  /** 批量启用 / 停用 — 单次 persist，避免循环 toggle 多次写 appStorage */
   toggleMany: (keys: string[], enabled: boolean) => void;
   /** 批量卸载 */
   uninstallMany: (keys: string[]) => void;
@@ -33,7 +34,7 @@ interface ScriptStore {
 
 function persist(scripts: ScriptDescriptor[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(scripts));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(scripts));
   } catch (e) {
     console.warn("[scripts] persist failed", e);
   }
@@ -41,7 +42,7 @@ function persist(scripts: ScriptDescriptor[]) {
 
 function loadStored(): ScriptDescriptor[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];

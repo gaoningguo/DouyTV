@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 // EPUB 阅读器 —— 移植自 MoonTVPlus 的 epub 阅读功能,适配 DouyTV 纯客户端架构。
 //
 // 用 epub.js 渲染,jszip 由 epubjs 内部解包(挂到 window 供其查找)。文件字节走
@@ -57,7 +58,7 @@ const THEME_PRESETS: Record<
 
 function loadMode(): ReadMode {
   try {
-    return localStorage.getItem(MODE_KEY) === "scrolled"
+    return appStorage.getItem(MODE_KEY) === "scrolled"
       ? "scrolled"
       : "paginated";
   } catch {
@@ -67,7 +68,7 @@ function loadMode(): ReadMode {
 
 function saveMode(m: ReadMode): void {
   try {
-    localStorage.setItem(MODE_KEY, m);
+    appStorage.setItem(MODE_KEY, m);
   } catch {
     /* ignore */
   }

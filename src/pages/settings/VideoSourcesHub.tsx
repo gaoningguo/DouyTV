@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 视频管理 —— 三 Tab 内联布局
  *   ┌─ 视频源 ─┬─ 订阅 ─┬─ 本地视频 ─┐
@@ -12,6 +13,7 @@ import { useConfigSubStore } from "@/stores/configSubscription";
 import { BUILTIN_SCRIPTS } from "@/source-script/builtin";
 import { SettingsSubPageLayout } from "./Layout";
 import { appAlert, appConfirm } from "@/components/AppDialog";
+import TelegramAccountPanel from "./TelegramAccountPanel";
 import {
   IconPlus,
   IconTrash,
@@ -20,18 +22,18 @@ import {
   IconCheck,
 } from "@/components/Icon";
 
-type Tab = "scripts" | "config-sub" | "local";
+type Tab = "scripts" | "config-sub" | "local" | "telegram";
 type Dialog = "add-cms" | "add-script" | "import-json" | "add-sub" | undefined;
 const TAB_KEY = "douytv:video-hub-tab";
 
 function readTab(): Tab {
-  try { const v = localStorage.getItem(TAB_KEY); if (v === "config-sub" || v === "local") return v; } catch {}
+  try { const v = appStorage.getItem(TAB_KEY); if (v === "config-sub" || v === "local") return v; } catch {}
   return "scripts";
 }
 
 export default function VideoSourcesHub() {
   const [tab, setTab] = useState<Tab>(readTab);
-  useEffect(() => { try { localStorage.setItem(TAB_KEY, tab); } catch {} }, [tab]);
+  useEffect(() => { try { appStorage.setItem(TAB_KEY, tab); } catch {} }, [tab]);
 
   const hydrateScripts = useScriptStore((s) => s.hydrate);
   const hydrateConfigSub = useConfigSubStore((s) => s.hydrate);
@@ -42,6 +44,7 @@ export default function VideoSourcesHub() {
       <TabBtn active={tab === "scripts"} onClick={() => setTab("scripts")}>视频源</TabBtn>
       <TabBtn active={tab === "config-sub"} onClick={() => setTab("config-sub")}>订阅</TabBtn>
       <TabBtn active={tab === "local"} onClick={() => setTab("local")}>本地视频</TabBtn>
+      <TabBtn active={tab === "telegram"} onClick={() => setTab("telegram")}>Telegram</TabBtn>
     </div>
   );
 
@@ -50,6 +53,7 @@ export default function VideoSourcesHub() {
       {tab === "scripts" && <ScriptsTab />}
       {tab === "config-sub" && <ConfigSubTab />}
       {tab === "local" && <LocalTab />}
+      {tab === "telegram" && <TelegramAccountPanel />}
     </SettingsSubPageLayout>
   );
 }

@@ -1,10 +1,11 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 弹幕选源面板。
  *
  * 流程（对齐 MoonTV/src/components/DanmakuPanel.tsx）：
  *   关键词搜索 → 选择动漫 → 选择剧集 → 把 episodeId 抛给父组件加载弹幕
  *
- * 记忆：按 title 把上次的选择存到 localStorage["douytv:danmaku-memories"]，
+ * 记忆：按 title 把上次的选择存到 appStorage["douytv:danmaku-memories"]，
  * 进入 Play 页时父组件先读记忆，autoLoad=true 时不打开本面板直接套用。
  *
  * 仅 Play 页使用（长片）；Home Feed 走 matchAnime 自动匹配，不会触发本面板。
@@ -37,7 +38,7 @@ export interface DanmakuMemory extends DanmakuSelection {
 
 export function loadDanmakuMemory(videoTitle: string): DanmakuMemory | null {
   try {
-    const raw = localStorage.getItem(MEMORIES_KEY);
+    const raw = appStorage.getItem(MEMORIES_KEY);
     if (!raw) return null;
     const all = JSON.parse(raw) as Record<string, DanmakuMemory>;
     return all[videoTitle] || null;
@@ -48,7 +49,7 @@ export function loadDanmakuMemory(videoTitle: string): DanmakuMemory | null {
 
 export function saveDanmakuMemory(videoTitle: string, sel: DanmakuSelection): void {
   try {
-    const raw = localStorage.getItem(MEMORIES_KEY);
+    const raw = appStorage.getItem(MEMORIES_KEY);
     const all: Record<string, DanmakuMemory> = raw ? JSON.parse(raw) : {};
     all[videoTitle] = { ...sel, videoTitle, timestamp: Date.now() };
     // trim 到 MEM_MAX 条最新的
@@ -56,9 +57,9 @@ export function saveDanmakuMemory(videoTitle: string, sel: DanmakuSelection): vo
     if (entries.length > MEM_MAX) {
       entries.sort((a, b) => b[1].timestamp - a[1].timestamp);
       const trimmed = Object.fromEntries(entries.slice(0, MEM_MAX));
-      localStorage.setItem(MEMORIES_KEY, JSON.stringify(trimmed));
+      appStorage.setItem(MEMORIES_KEY, JSON.stringify(trimmed));
     } else {
-      localStorage.setItem(MEMORIES_KEY, JSON.stringify(all));
+      appStorage.setItem(MEMORIES_KEY, JSON.stringify(all));
     }
   } catch (e) {
     console.warn("[danmaku-panel] save memory failed", e);

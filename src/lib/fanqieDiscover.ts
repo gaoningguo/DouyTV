@@ -1,3 +1,4 @@
+import { readCache, writeCache } from "@/lib/cache";
 /**
  * 番茄小说发现源 —— 小说首页主布局数据(编辑推荐 / 本周强推 / 男女生精选 / 最近更新 / 名家)。
  *
@@ -8,7 +9,7 @@
  * 注意:封面在 *.byteimg.com,URL 带 x-expires/x-signature 签名会过期,且无 Referer 直连 403。
  * 渲染时必须 wrapImage(cover, { Referer: FANQIE_REFERER }) 走本地代理(Rust 带 Referer 拉取)。
  *
- * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),localStorage 1h 缓存。
+ * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),SQLite 1h 缓存。
  */
 import { scriptFetch } from "@/source-script/fetch";
 import type { DiscoverItem } from "./discover";
@@ -19,44 +20,6 @@ const UA =
 /** 番茄封面 / 图片统一带这个 Referer 防盗链(byteimg 无 Referer 会 403)。 */
 export const FANQIE_REFERER = "https://fanqienovel.com/";
 const CACHE_TTL_MS = 60 * 60 * 1000;
-const CACHE_KEY = "douytv:fanqie-discover-cache:home";
-
-interface CacheEntry {
-  expiresAt: number;
-  value: FanqieHomeData;
-}
-let memoryCache: CacheEntry | null = null;
-
-function readCache(): FanqieHomeData | undefined {
-  if (memoryCache && memoryCache.expiresAt > Date.now()) return memoryCache.value;
-  memoryCache = null;
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = window.localStorage.getItem(CACHE_KEY);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as CacheEntry;
-    if (parsed.expiresAt <= Date.now()) {
-      window.localStorage.removeItem(CACHE_KEY);
-      return undefined;
-    }
-    memoryCache = parsed;
-    return parsed.value;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCache(value: FanqieHomeData): void {
-  const entry: CacheEntry = { expiresAt: Date.now() + CACHE_TTL_MS, value };
-  memoryCache = entry;
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(CACHE_KEY, JSON.stringify(entry));
-  } catch {
-    // 忽略配额失败
-  }
-}
-
 /** 番茄书详情外链(仅展示;阅读走用户源解析)。 */
 export function fanqieBookUrl(bookId: string): string {
   return `${BASE}/page/${bookId}`;
@@ -227,7 +190,7 @@ function mapWriters(list: unknown): FanqieWriter[] {
 
 /** 抓番茄小说首页,解析 __INITIAL_STATE__.home → 全部分区。 */
 export async function fetchFanqieHome(): Promise<FanqieHomeData> {
-  const cached = readCache();
+  const cached = await readCache<FanqieHomeData>("fanqie", "home");
   if (cached) return cached;
 
   const res = await scriptFetch(`${BASE}/`, {
@@ -261,6 +224,6 @@ export async function fetchFanqieHome(): Promise<FanqieHomeData> {
     result.girl.length;
   if (!anyContent) throw new Error("番茄小说首页数据缺失");
 
-  writeCache(result);
+  void writeCache("fanqie", "home", result, CACHE_TTL_MS);
   return result;
 }

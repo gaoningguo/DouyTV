@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import {
   extractMusicMetadata,
@@ -17,7 +18,7 @@ import { isSqlAvailable } from "@/lib/db";
 /**
  * 本地音乐 store。
  *
- * 持久化:文件夹路径存 localStorage;曲目缓存落 SQLite(local_tracks 表)。
+ * 持久化:文件夹路径存 appStorage;曲目缓存落 SQLite(local_tracks 表)。
  * 进页流程:hydrate 先从 SQLite 秒读已缓存曲目,再后台按 mtime 增量补扫——
  * 只对新增/变更的文件调 Rust 解析标签,删除消失的文件,避免每次全量重扫。
  * 非 Tauri / SQL 不可用时退回内存态 + 全量扫描(旧行为)。
@@ -38,7 +39,7 @@ interface MusicLocalStore {
 
 function loadFolders(): string[] {
   try {
-    const raw = localStorage.getItem(FOLDERS_KEY);
+    const raw = appStorage.getItem(FOLDERS_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
   } catch {
@@ -48,7 +49,7 @@ function loadFolders(): string[] {
 
 function saveFolders(folders: string[]) {
   try {
-    localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders));
+    appStorage.setItem(FOLDERS_KEY, JSON.stringify(folders));
   } catch {
     /* ignore */
   }

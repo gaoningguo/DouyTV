@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import Database from "@tauri-apps/plugin-sql";
 
 const DB_URI = "sqlite:douytv.db";
@@ -21,7 +22,9 @@ export async function getDb(): Promise<Database> {
     throw new Error("SQLite unavailable: not running in Tauri");
   }
   if (!dbPromise) {
-    dbPromise = Database.load(DB_URI);
+    dbPromise = invoke<void>("open_database")
+      .then(() => Database.get(DB_URI))
+      .catch(error => { dbPromise = undefined; throw error; });
   }
   return dbPromise;
 }

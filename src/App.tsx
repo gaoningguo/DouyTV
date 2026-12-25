@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { useEffect, useState } from "react";
 import { Route, Routes, useLocation, type Location } from "react-router-dom";
 import Home from "@/pages/Home";
@@ -78,7 +79,7 @@ export default function App() {
   const { isDesktop } = useViewport();
   const [sideExpanded, setSideExpanded] = useState<boolean>(() => {
     try {
-      return localStorage.getItem("douytv:sidenav-expanded") !== "0";
+      return appStorage.getItem("douytv:sidenav-expanded") !== "0";
     } catch {
       return true;
     }
@@ -87,7 +88,7 @@ export default function App() {
   useEffect(() => {
     const sync = () => {
       try {
-        setSideExpanded(localStorage.getItem("douytv:sidenav-expanded") !== "0");
+        setSideExpanded(appStorage.getItem("douytv:sidenav-expanded") !== "0");
       } catch {
         /* ignore */
       }
@@ -104,7 +105,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      if (!localStorage.getItem(ONBOARDED_KEY)) {
+      if (!appStorage.getItem(ONBOARDED_KEY)) {
         setShowWelcome(true);
       }
     } catch {
@@ -133,7 +134,7 @@ export default function App() {
 
   const dismissWelcome = () => {
     try {
-      localStorage.setItem(ONBOARDED_KEY, "true");
+      appStorage.setItem(ONBOARDED_KEY, "true");
     } catch {}
     setShowWelcome(false);
   };

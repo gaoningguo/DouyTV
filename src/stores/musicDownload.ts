@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import { isTauri } from "@/lib/proxy";
 import { musicSongKey, type MusicSong } from "@/lib/music";
@@ -50,7 +51,7 @@ const STORAGE_KEY = "douytv:music-downloads";
 
 function loadItems(): MusicDownloadItem[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -62,7 +63,7 @@ function loadItems(): MusicDownloadItem[] {
 function persist(items: MusicDownloadItem[]) {
   try {
     // 只持久化已完成的（离线库）；进行中的任务进程退出即失效。
-    localStorage.setItem(
+    appStorage.setItem(
       STORAGE_KEY,
       JSON.stringify(items.filter((item) => item.status === "done"))
     );

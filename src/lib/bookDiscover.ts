@@ -1,3 +1,4 @@
+import { readCache, writeCache } from "@/lib/cache";
 /**
  * QQ阅读发现源 —— 小说首页壳子的 为你推荐 / 畅销 / 新书 / 完结 / 榜单 数据。
  *
@@ -7,7 +8,7 @@
  * (项目已在 source-script/runtime.ts、legado.client.ts 大量使用同类 new Function 沙箱模式。)
  *
  * 数据比起点(m.qidian.com)更丰富:男频/女频/出版三大类 × 热门/新书/完结多榜 + 精选推荐。
- * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),localStorage 1h 缓存。
+ * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),SQLite 1h 缓存。
  */
 import { scriptFetch } from "@/source-script/fetch";
 import type { DiscoverItem } from "./discover";
@@ -18,47 +19,6 @@ const UA =
 /** QQ阅读封面 / 图片统一带这个 Referer(与起点同 CDN,一般不防盗链,带上更稳)。 */
 export const QQBOOK_REFERER = "https://book.qq.com/";
 const CACHE_TTL_MS = 60 * 60 * 1000;
-// v2: 首页数据结构从 flat(recommendation/hotSeller…)改为 groups[] 版式,旧缓存不兼容,提 key 版本失效。
-const CACHE_PREFIX = "douytv:qqbook-cache-v2";
-
-interface CacheEntry<T> {
-  expiresAt: number;
-  value: T;
-}
-
-const memoryCache = new Map<string, CacheEntry<unknown>>();
-
-function readCache<T>(key: string): T | undefined {
-  const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
-  if (mem && mem.expiresAt > Date.now()) return mem.value;
-  if (mem) memoryCache.delete(key);
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = window.localStorage.getItem(`${CACHE_PREFIX}:${key}`);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as CacheEntry<T>;
-    if (parsed.expiresAt <= Date.now()) {
-      window.localStorage.removeItem(`${CACHE_PREFIX}:${key}`);
-      return undefined;
-    }
-    memoryCache.set(key, parsed);
-    return parsed.value;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCache<T>(key: string, value: T): void {
-  const entry: CacheEntry<T> = { expiresAt: Date.now() + CACHE_TTL_MS, value };
-  memoryCache.set(key, entry);
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${CACHE_PREFIX}:${key}`, JSON.stringify(entry));
-  } catch {
-    // 忽略配额 / 隐私模式失败
-  }
-}
-
 /** 封面:QQ阅读书籍封面 CDN,按 bid 拼(b_ 前缀,jpg)。实测有效。 */
 export function qqbookCover(bid: string | number): string {
   const n = typeof bid === "number" ? bid : Number(bid);
@@ -209,7 +169,7 @@ function genderFromHref(href: string): QqRankGender {
 
 /** 抓 book.qq.com 首页,解析 __NUXT__ → 精选大类块(保留 book.qq.com 版式结构)。 */
 export async function fetchQqbookHome(): Promise<QqbookHomeData> {
-  const cached = readCache<QqbookHomeData>("home");
+  const cached = await readCache<QqbookHomeData>("qqbook", "home");
   // 防御旧版缓存(扁平结构无 groups):命中即忽略,重新抓取。
   if (cached && Array.isArray(cached.groups)) return cached;
 
@@ -239,7 +199,7 @@ export async function fetchQqbookHome(): Promise<QqbookHomeData> {
     .filter((g) => g.columns.length > 0 || g.featured.length > 0);
 
   const result: QqbookHomeData = { groups };
-  writeCache("home", result);
+  void writeCache("qqbook", "home", result, CACHE_TTL_MS);
   return result;
 }
 
@@ -284,10 +244,10 @@ export async function fetchQqbookRank(
   kind: QqRankKind
 ): Promise<DiscoverItem[]> {
   const key = `rank:${gender}:${kind}`;
-  const cached = readCache<DiscoverItem[]>(key);
+  const cached = await readCache<DiscoverItem[]>("qqbook", key);
   if (cached) return cached;
   const d = await fetchNuxt(`/book-rank/${gender}-${kind}`);
   const items = dedupe(mapList(d.list));
-  writeCache(key, items);
+  void writeCache("qqbook", key, items, CACHE_TTL_MS);
   return items;
 }

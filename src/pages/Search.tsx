@@ -1,3 +1,5 @@
+import { appStorage } from "@/lib/appStorage";
+import { readCache, writeCache } from "@/lib/cache";
 import {
   useCallback,
   useEffect,
@@ -282,27 +284,13 @@ const DISPLAY_KEY = "douytv:search-display";
 const LAST_STATE_KEY = "douytv:search-last-state";
 const VOD_HOME_SCROLL_KEY = "douytv:vod-home-scroll";
 const VOD_HOME_CATEGORY_CACHE_TTL_MS = 60 * 60 * 1000;
-const VOD_HOME_CATEGORY_CACHE_PREFIX = "douytv:vod-home-category";
 const GUESS_CACHE_TTL_MS = 60 * 60 * 1000;
-const GUESS_CACHE_PREFIX = "douytv:guess-you-like";
 
 interface LastState {
   keyword: string;
   scrollY: number;
 }
 
-interface VodHomeCategoryCacheEntry {
-  expiresAt: number;
-  items: DoubanItem[];
-}
-
-interface GuessCacheEntry {
-  expiresAt: number;
-  items: SearchResult[];
-}
-
-const vodHomeCategoryCache = new Map<string, VodHomeCategoryCacheEntry>();
-const guessYouLikeCache = new Map<string, GuessCacheEntry>();
 let vodHomeScrollMemory = 0;
 
 function readLastState(): LastState | null {
@@ -373,70 +361,8 @@ function scriptListSignature(scripts: ScriptDescriptor[]): string {
     .join("|");
 }
 
-function readVodHomeCategoryCache(key: string): DoubanItem[] | undefined {
-  const memory = vodHomeCategoryCache.get(key);
-  if (memory && memory.expiresAt > Date.now()) return memory.items;
-  if (memory) vodHomeCategoryCache.delete(key);
-
-  try {
-    const raw = localStorage.getItem(`${VOD_HOME_CATEGORY_CACHE_PREFIX}:${key}`);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as VodHomeCategoryCacheEntry;
-    if (!parsed || parsed.expiresAt <= Date.now()) {
-      localStorage.removeItem(`${VOD_HOME_CATEGORY_CACHE_PREFIX}:${key}`);
-      return undefined;
-    }
-    vodHomeCategoryCache.set(key, parsed);
-    return parsed.items;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeVodHomeCategoryCache(key: string, items: DoubanItem[]) {
-  const entry: VodHomeCategoryCacheEntry = {
-    expiresAt: Date.now() + VOD_HOME_CATEGORY_CACHE_TTL_MS,
-    items,
-  };
-  vodHomeCategoryCache.set(key, entry);
-  try {
-    localStorage.setItem(`${VOD_HOME_CATEGORY_CACHE_PREFIX}:${key}`, JSON.stringify(entry));
-  } catch {}
-}
-
 function guessYouLikeCacheKey(parts: string[]): string {
   return hashText(parts.join("|"));
-}
-
-function readGuessYouLikeCache(key: string): SearchResult[] | undefined {
-  const memory = guessYouLikeCache.get(key);
-  if (memory && memory.expiresAt > Date.now()) return memory.items;
-  if (memory) guessYouLikeCache.delete(key);
-
-  try {
-    const raw = localStorage.getItem(`${GUESS_CACHE_PREFIX}:${key}`);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as GuessCacheEntry;
-    if (!parsed || parsed.expiresAt <= Date.now()) {
-      localStorage.removeItem(`${GUESS_CACHE_PREFIX}:${key}`);
-      return undefined;
-    }
-    guessYouLikeCache.set(key, parsed);
-    return parsed.items;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeGuessYouLikeCache(key: string, items: SearchResult[]) {
-  const entry: GuessCacheEntry = {
-    expiresAt: Date.now() + GUESS_CACHE_TTL_MS,
-    items,
-  };
-  guessYouLikeCache.set(key, entry);
-  try {
-    localStorage.setItem(`${GUESS_CACHE_PREFIX}:${key}`, JSON.stringify(entry));
-  } catch {}
 }
 
 function filterBlockedGuessRows(
@@ -604,7 +530,7 @@ function buildGuessProfile({
 
 function readViewMode(): ViewMode {
   try {
-    const v = localStorage.getItem(VIEW_KEY);
+    const v = appStorage.getItem(VIEW_KEY);
     return v === "all" ? "all" : "agg";
   } catch {
     return "agg";
@@ -613,7 +539,7 @@ function readViewMode(): ViewMode {
 
 function readDisplayMode(): DisplayMode {
   try {
-    const v = localStorage.getItem(DISPLAY_KEY);
+    const v = appStorage.getItem(DISPLAY_KEY);
     return v === "list" ? "list" : "card";
   } catch {
     return "card";
@@ -676,7 +602,7 @@ export default function Search() {
     hydrateScripts();
     hydrateVodAssets();
     // Load recent searches
-    const saved = localStorage.getItem("douytv:vod-recent-searches");
+    const saved = appStorage.getItem("douytv:vod-recent-searches");
     if (saved) {
       try {
         setRecentSearches(JSON.parse(saved));
@@ -844,14 +770,14 @@ export default function Search() {
     if (!trimmed) return;
     setRecentSearches((prev) => {
       const updated = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 10);
-      localStorage.setItem("douytv:vod-recent-searches", JSON.stringify(updated));
+      appStorage.setItem("douytv:vod-recent-searches", JSON.stringify(updated));
       return updated;
     });
   }, []);
 
   const clearRecentSearches = useCallback(() => {
     setRecentSearches([]);
-    localStorage.removeItem("douytv:vod-recent-searches");
+    appStorage.removeItem("douytv:vod-recent-searches");
   }, []);
 
   const setVodTab = (tab: VodTab) => {
@@ -988,14 +914,14 @@ export default function Search() {
     const next = viewMode === "agg" ? "all" : "agg";
     setViewMode(next);
     try {
-      localStorage.setItem(VIEW_KEY, next);
+      appStorage.setItem(VIEW_KEY, next);
     } catch {}
   };
 
   const setDisplay = (d: DisplayMode) => {
     setDisplayMode(d);
     try {
-      localStorage.setItem(DISPLAY_KEY, d);
+      appStorage.setItem(DISPLAY_KEY, d);
     } catch {}
   };
 
@@ -1520,96 +1446,91 @@ function GuessYouLike({
     [downloads, favorites, historyRecords, scripts, searchHistory, watchLater]
   );
   const cacheKey = guessYouLikeCacheKey(profile.cacheParts);
-  const [items, setItems] = useState<SearchResult[]>(
-    () => filterBlockedGuessRows(readGuessYouLikeCache(cacheKey), profile.blockedTitles) ?? []
-  );
+  const [items, setItems] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!profile.hasSignals || scripts.length === 0) {
+      setLoading(false);
       setItems([]);
       return;
     }
 
     let cancelled = false;
-    const cached = filterBlockedGuessRows(
-      readGuessYouLikeCache(cacheKey),
-      profile.blockedTitles
-    );
-    const collected = cached ? [...cached] : [];
-    setLoading(!cached?.length);
-    setItems(collected);
-    const seen = new Set<string>(
-      collected.map((row) => normalizeTitle(row.vod.title)).filter(Boolean)
-    );
-    profile.blockedTitles.forEach((title) => seen.add(title));
-
-    const preferredScripts = profile.sourceKeys
-      .map((key) => scripts.find((script) => script.key === key))
-      .filter((script): script is ScriptDescriptor => !!script);
-    const fallbackScripts = [
-      ...preferredScripts,
-      ...scripts.filter((script) => !profile.sourceKeys.includes(script.key)),
-    ].slice(0, 5);
-
-    const pushRows = (rows: SearchResult[], limitPerJob: number) => {
+    void (async () => {
+      const cached = filterBlockedGuessRows(
+        await readCache<SearchResult[]>("guess", cacheKey), profile.blockedTitles
+      );
       if (cancelled) return;
-      setItems((prev) => {
-        const next = [...prev];
+      const collected = cached ? cached.slice(0, 18) : [];
+      setLoading(!collected.length);
+      setItems([...collected]);
+      if (collected.length >= 18) return;
+      const seen = new Set<string>(
+        collected.map((row) => normalizeTitle(row.vod.title)).filter(Boolean)
+      );
+      profile.blockedTitles.forEach((title) => seen.add(title));
+
+      const preferredScripts = profile.sourceKeys
+        .map((key) => scripts.find((script) => script.key === key))
+        .filter((script): script is ScriptDescriptor => !!script);
+      const fallbackScripts = [
+        ...preferredScripts,
+        ...scripts.filter((script) => !profile.sourceKeys.includes(script.key)),
+      ].slice(0, 5);
+
+      const pushRows = (rows: SearchResult[], limitPerJob: number) => {
+        if (cancelled || collected.length >= 18) return;
         for (const row of rows.slice(0, limitPerJob)) {
           const key = normalizeTitle(row.vod.title);
           if (!key || seen.has(key)) continue;
           seen.add(key);
-          next.push(row);
           collected.push(row);
-          if (next.length >= 18) break;
+          if (collected.length >= 18) break;
         }
-        const trimmed = next.slice(0, 18);
-        writeGuessYouLikeCache(cacheKey, trimmed);
-        return trimmed;
-      });
-    };
+        setItems([...collected]);
+      };
 
-    const sourceJobs = (preferredScripts.length > 0 ? preferredScripts : fallbackScripts)
-      .slice(0, 4)
-      .map(async (script) => {
-        try {
-          const result = await loadSourceCategoryVideos(script, "", 1);
-          pushRows(result.rows, 8);
-        } catch (e) {
-          console.warn(`[guess:source] ${script.key} failed`, e);
-        }
-      });
+      const sourceJobs = (preferredScripts.length > 0 ? preferredScripts : fallbackScripts)
+        .slice(0, 4)
+        .map(async (script) => {
+          try {
+            const result = await loadSourceCategoryVideos(script, "", 1);
+            pushRows(result.rows, 8);
+          } catch (e) {
+            console.warn(`[guess:source] ${script.key} failed`, e);
+          }
+        });
 
-    const semanticJobs = profile.semanticTerms.slice(0, 4).flatMap((term, index) =>
-      fallbackScripts.slice(0, index < 2 ? 4 : 2).map(async (script) => {
-        try {
-          const result = await searchSourceVideos(script, term, 1);
-          pushRows(result.rows, 5);
-        } catch (e) {
-          console.warn(`[guess:term] ${script.key}:${term} failed`, e);
-        }
-      })
-    );
+      const semanticJobs = profile.semanticTerms.slice(0, 4).flatMap((term, index) =>
+        fallbackScripts.slice(0, index < 2 ? 4 : 2).map(async (script) => {
+          try {
+            const result = await searchSourceVideos(script, term, 1);
+            pushRows(result.rows, 5);
+          } catch (e) {
+            console.warn(`[guess:term] ${script.key}:${term} failed`, e);
+          }
+        })
+      );
 
-    const titleJobs = profile.titleSeeds.slice(0, 3).flatMap((seed) =>
-      fallbackScripts.slice(0, 2).map(async (script) => {
-        try {
-          const result = await searchSourceVideos(script, seed, 1);
-          pushRows(result.rows, 3);
-        } catch (e) {
-          console.warn(`[guess:title] ${script.key}:${seed} failed`, e);
-        }
-      })
-    );
+      const titleJobs = profile.titleSeeds.slice(0, 3).flatMap((seed) =>
+        fallbackScripts.slice(0, 2).map(async (script) => {
+          try {
+            const result = await searchSourceVideos(script, seed, 1);
+            pushRows(result.rows, 3);
+          } catch (e) {
+            console.warn(`[guess:title] ${script.key}:${seed} failed`, e);
+          }
+        })
+      );
 
-    const jobs = [...sourceJobs, ...semanticJobs, ...titleJobs];
-    void Promise.allSettled(jobs).then(() => {
+      const jobs = [...sourceJobs, ...semanticJobs, ...titleJobs];
+      await Promise.allSettled(jobs);
       if (!cancelled) {
-        writeGuessYouLikeCache(cacheKey, collected.slice(0, 18));
+        void writeCache("guess", cacheKey, collected, GUESS_CACHE_TTL_MS);
         setLoading(false);
       }
-    });
+    })();
 
     return () => {
       cancelled = true;
@@ -1812,35 +1733,29 @@ function VodCategoryRail({
 }) {
   const { ref: rowRef, canLeft, canRight, update, slide } = useHorizontalRail<HTMLDivElement>();
   const cacheKey = vodHomeCategoryCacheKey(category, scripts);
-  const [items, setItems] = useState<DoubanItem[]>(
-    () => readVodHomeCategoryCache(cacheKey) ?? []
-  );
+  const [items, setItems] = useState<DoubanItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
-    const cached = readVodHomeCategoryCache(cacheKey);
-    if (cached) setItems(cached);
-    else setItems([]);
-    setLoading(!cached?.length);
-    setError(undefined);
-    loadVodHomeCategoryItems(category, scripts)
-      .then((next) => {
-        if (!cancelled) {
-          writeVodHomeCategoryCache(cacheKey, next);
-          setItems(next);
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) {
-          setError((e as Error)?.message ?? String(e));
-          if (!cached?.length) setItems([]);
-        }
-      })
-      .finally(() => {
+    void (async () => {
+      const cached = await readCache<DoubanItem[]>("category", cacheKey);
+      if (cancelled) return;
+      setItems(cached ?? []);
+      setLoading(!cached?.length);
+      setError(undefined);
+      try {
+        const next = await loadVodHomeCategoryItems(category, scripts);
+        if (cancelled) return;
+        void writeCache("category", cacheKey, next, VOD_HOME_CATEGORY_CACHE_TTL_MS);
+        setItems(next);
+      } catch (e) {
+        if (!cancelled) setError((e as Error)?.message ?? String(e));
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };

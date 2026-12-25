@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLibraryStore } from "@/stores/library";
@@ -330,7 +331,7 @@ function likeKey(itemId: string): string {
 
 function loadLiked(itemId: string): boolean {
   try {
-    return localStorage.getItem(likeKey(itemId)) === "1";
+    return appStorage.getItem(likeKey(itemId)) === "1";
   } catch {
     return false;
   }
@@ -338,8 +339,8 @@ function loadLiked(itemId: string): boolean {
 
 function saveLiked(itemId: string, liked: boolean) {
   try {
-    if (liked) localStorage.setItem(likeKey(itemId), "1");
-    else localStorage.removeItem(likeKey(itemId));
+    if (liked) appStorage.setItem(likeKey(itemId), "1");
+    else appStorage.removeItem(likeKey(itemId));
   } catch {
     /* ignore */
   }

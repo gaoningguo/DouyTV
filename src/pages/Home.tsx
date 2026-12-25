@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import VideoFeed from "@/components/VideoFeed";
@@ -476,7 +477,7 @@ export default function Home({ feedPaused = false }: HomeProps) {
   const { isDesktop } = useViewport();
   const [mode, setMode] = useState<FeedMode>(() => {
     try {
-      const saved = localStorage.getItem("douytv:home-feed-mode");
+      const saved = appStorage.getItem("douytv:home-feed-mode");
       return saved === "live" || saved === "music" ? saved : "video";
     } catch {
       return "video";
@@ -485,7 +486,7 @@ export default function Home({ feedPaused = false }: HomeProps) {
 
   useEffect(() => {
     try {
-      localStorage.setItem("douytv:home-feed-mode", mode);
+      appStorage.setItem("douytv:home-feed-mode", mode);
     } catch {
       /* private mode */
     }
@@ -2276,7 +2277,7 @@ function likeKey(itemId: string): string {
 
 function loadLiked(itemId: string): boolean {
   try {
-    return localStorage.getItem(likeKey(itemId)) === "1";
+    return appStorage.getItem(likeKey(itemId)) === "1";
   } catch {
     return false;
   }
@@ -2284,8 +2285,8 @@ function loadLiked(itemId: string): boolean {
 
 function saveLiked(itemId: string, liked: boolean) {
   try {
-    if (liked) localStorage.setItem(likeKey(itemId), "1");
-    else localStorage.removeItem(likeKey(itemId));
+    if (liked) appStorage.setItem(likeKey(itemId), "1");
+    else appStorage.removeItem(likeKey(itemId));
   } catch {
     /* ignore */
   }

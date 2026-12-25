@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 
 export interface LiveChannel {
@@ -37,7 +38,7 @@ interface LiveStore {
 
 function persist(channels: LiveChannel[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(channels));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(channels));
   } catch (e) {
     console.warn("[live] persist failed", e);
   }
@@ -45,7 +46,7 @@ function persist(channels: LiveChannel[]) {
 
 function loadStored(): LiveChannel[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as LiveChannel[]) : [];
@@ -170,14 +171,14 @@ export const useLiveStore = create<LiveStore>((set, get) => ({
     let channels = stored;
     let didFirstRun = false;
     try {
-      didFirstRun = localStorage.getItem(FIRSTRUN_KEY) === "1";
+      didFirstRun = appStorage.getItem(FIRSTRUN_KEY) === "1";
     } catch {
       didFirstRun = true; // 私有模式：不再注入避免反复
     }
     if (!didFirstRun && stored.length === 0) {
       channels = [...BUILTIN];
       try {
-        localStorage.setItem(FIRSTRUN_KEY, "1");
+        appStorage.setItem(FIRSTRUN_KEY, "1");
       } catch {}
       persist(channels);
     }
@@ -185,7 +186,7 @@ export const useLiveStore = create<LiveStore>((set, get) => ({
   },
   add: (ch) => {
     try {
-      localStorage.setItem(FIRSTRUN_KEY, "1");
+      appStorage.setItem(FIRSTRUN_KEY, "1");
     } catch {}
     const all = [...get().channels.filter((c) => c.id !== ch.id), ch];
     set({ channels: all });
@@ -193,7 +194,7 @@ export const useLiveStore = create<LiveStore>((set, get) => ({
   },
   remove: (id) => {
     try {
-      localStorage.setItem(FIRSTRUN_KEY, "1");
+      appStorage.setItem(FIRSTRUN_KEY, "1");
     } catch {}
     const all = get().channels.filter((c) => c.id !== id);
     set({ channels: all });
@@ -201,7 +202,7 @@ export const useLiveStore = create<LiveStore>((set, get) => ({
   },
   importM3U: (text, options) => {
     try {
-      localStorage.setItem(FIRSTRUN_KEY, "1");
+      appStorage.setItem(FIRSTRUN_KEY, "1");
     } catch {}
     const parsed = detectAndParse(text);
     const adjusted = parsed.map((ch) => ({
@@ -221,7 +222,7 @@ export const useLiveStore = create<LiveStore>((set, get) => ({
   },
   removeByCategory: (category) => {
     try {
-      localStorage.setItem(FIRSTRUN_KEY, "1");
+      appStorage.setItem(FIRSTRUN_KEY, "1");
     } catch {}
     const before = get().channels;
     const after = before.filter((c) => c.category !== category);
@@ -232,7 +233,7 @@ export const useLiveStore = create<LiveStore>((set, get) => ({
   },
   removeBySourceId: (sourceId) => {
     try {
-      localStorage.setItem(FIRSTRUN_KEY, "1");
+      appStorage.setItem(FIRSTRUN_KEY, "1");
     } catch {}
     const before = get().channels;
     const after = before.filter((c) => c.sourceId !== sourceId);

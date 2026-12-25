@@ -1,3 +1,4 @@
+import { readCache, writeCache } from "@/lib/cache";
 /**
  * 豆瓣热门推荐 —— 用于点播页未输入关键词时的发现入口。
  *
@@ -42,55 +43,6 @@ const DOUBAN_MOVIE_HOSTS = [
   "https://movie.douban.com",
 ];
 const DOUBAN_CACHE_TTL_MS = 60 * 60 * 1000;
-const DOUBAN_STORAGE_PREFIX = "douytv:douban-cache";
-
-interface CacheEntry<T> {
-  expiresAt: number;
-  value: T;
-}
-
-const memoryCache = new Map<string, CacheEntry<unknown>>();
-
-function isCacheFresh<T>(entry: CacheEntry<T> | undefined): entry is CacheEntry<T> {
-  return !!entry && entry.expiresAt > Date.now();
-}
-
-function readCache<T>(key: string): T | undefined {
-  const memory = memoryCache.get(key) as CacheEntry<T> | undefined;
-  if (isCacheFresh(memory)) return memory.value;
-  if (memory) memoryCache.delete(key);
-
-  if (typeof window === "undefined") return undefined;
-  const storageKey = `${DOUBAN_STORAGE_PREFIX}:${key}`;
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as CacheEntry<T>;
-    if (!isCacheFresh(parsed)) {
-      window.localStorage.removeItem(storageKey);
-      return undefined;
-    }
-    memoryCache.set(key, parsed);
-    return parsed.value;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCache<T>(key: string, value: T): void {
-  const entry: CacheEntry<T> = {
-    expiresAt: Date.now() + DOUBAN_CACHE_TTL_MS,
-    value,
-  };
-  memoryCache.set(key, entry);
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${DOUBAN_STORAGE_PREFIX}:${key}`, JSON.stringify(entry));
-  } catch {
-    // Ignore quota and private-mode failures.
-  }
-}
-
 interface RawDoubanRecentHotResponse {
   total?: number;
   items?: Array<{
@@ -153,7 +105,7 @@ async function requestJsonWithFallback<T>(
   errorPrefix: string
 ): Promise<T> {
   const cacheKey = `json:${urls[0] ?? ""}`;
-  const cached = readCache<T>(cacheKey);
+  const cached = await readCache<T>("douban", cacheKey);
   if (cached) return cached;
 
   let lastError: unknown;
@@ -171,7 +123,7 @@ async function requestJsonWithFallback<T>(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json<T>();
-      writeCache(cacheKey, data);
+      void writeCache("douban", cacheKey, data, DOUBAN_CACHE_TTL_MS);
       return data;
     } catch (e) {
       lastError = e;
@@ -227,7 +179,7 @@ export async function fetchDoubanList(
   start: number = 0
 ): Promise<DoubanItem[]> {
   const cacheKey = `list:${kind}:${tag}:${limit}:${start}`;
-  const cached = readCache<DoubanItem[]>(cacheKey);
+  const cached = await readCache<DoubanItem[]>("douban", cacheKey);
   if (cached) return cached;
 
   const url = `${DOUBAN_BASE}?type=${kind}&tag=${encodeURIComponent(
@@ -259,7 +211,7 @@ export async function fetchDoubanList(
     url: s.url,
     kind,
   }));
-  writeCache(cacheKey, items);
+  void writeCache("douban", cacheKey, items, DOUBAN_CACHE_TTL_MS);
   return items;
 }
 
@@ -391,7 +343,7 @@ export async function fetchMoonDoubanList({
 
 export async function fetchBangumiCalendar(): Promise<BangumiCalendarDay[]> {
   const cacheKey = "bangumi:calendar";
-  const cached = readCache<BangumiCalendarDay[]>(cacheKey);
+  const cached = await readCache<BangumiCalendarDay[]>("douban", cacheKey);
   if (cached) return cached;
 
   const res = await scriptFetch("https://api.bgm.tv/calendar", {
@@ -405,7 +357,7 @@ export async function fetchBangumiCalendar(): Promise<BangumiCalendarDay[]> {
   });
   if (!res.ok) throw new Error(`Bangumi 返回 HTTP ${res.status}`);
   const data = await res.json<BangumiCalendarDay[]>();
-  writeCache(cacheKey, data);
+  void writeCache("douban", cacheKey, data, DOUBAN_CACHE_TTL_MS);
   return data;
 }
 

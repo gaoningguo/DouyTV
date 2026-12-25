@@ -1,3 +1,4 @@
+import { readCache, writeCache } from "@/lib/cache";
 /**
  * 起点榜单源(第三方 GitHub 开源仓库)—— 每日畅销榜 + 完本收藏榜。
  *
@@ -6,7 +7,7 @@
  * 每天跑一次爬虫,把结果以干净 JSON 发布到 GitHub CDN。我们直接消费这份公开数据:
  * 真起点数据、真起点封面、零反爬。第三方依赖 —— 抓取失败静默跳过(首页有番茄/QQ 兜底)。
  *
- * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),localStorage 6h 缓存。
+ * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),SQLite 6h 缓存。
  */
 import { scriptFetch } from "@/source-script/fetch";
 import type { DiscoverItem } from "./discover";
@@ -14,45 +15,6 @@ import type { DiscoverItem } from "./discover";
 const CDN =
   "https://raw.githubusercontent.com/dylan-byte-max/novel-tracker/main/data/qidian";
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const CACHE_PREFIX = "douytv:qidian-feed-cache";
-
-interface CacheEntry<T> {
-  expiresAt: number;
-  value: T;
-}
-const memoryCache = new Map<string, CacheEntry<unknown>>();
-
-function readCache<T>(key: string): T | undefined {
-  const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
-  if (mem && mem.expiresAt > Date.now()) return mem.value;
-  if (mem) memoryCache.delete(key);
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = window.localStorage.getItem(`${CACHE_PREFIX}:${key}`);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as CacheEntry<T>;
-    if (parsed.expiresAt <= Date.now()) {
-      window.localStorage.removeItem(`${CACHE_PREFIX}:${key}`);
-      return undefined;
-    }
-    memoryCache.set(key, parsed);
-    return parsed.value;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCache<T>(key: string, value: T): void {
-  const entry: CacheEntry<T> = { expiresAt: Date.now() + CACHE_TTL_MS, value };
-  memoryCache.set(key, entry);
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${CACHE_PREFIX}:${key}`, JSON.stringify(entry));
-  } catch {
-    // 忽略配额 / 隐私模式失败
-  }
-}
-
 /** 仓库发布的起点书条目。 */
 interface QidianFeedBook {
   rank?: number;
@@ -82,7 +44,7 @@ function toItem(raw: QidianFeedBook): DiscoverItem | null {
 }
 
 async function fetchFeed(file: string, cacheKey: string, limit: number): Promise<DiscoverItem[]> {
-  const cached = readCache<DiscoverItem[]>(cacheKey);
+  const cached = await readCache<DiscoverItem[]>("qidianFeed", cacheKey);
   if (cached) return cached;
   // http2: true —— 走 reqwest(而非 ureq)。ureq 的 rustls 对部分服务端的 TLS
   // 握手/重协商行为会报 "tls connection init failed: unexpected end of file"
@@ -100,7 +62,7 @@ async function fetchFeed(file: string, cacheKey: string, limit: number): Promise
     .filter((x): x is DiscoverItem => x !== null)
     .slice(0, limit);
   if (items.length === 0) throw new Error("起点榜单数据缺失");
-  writeCache(cacheKey, items);
+  void writeCache("qidianFeed", cacheKey, items, CACHE_TTL_MS);
   return items;
 }
 

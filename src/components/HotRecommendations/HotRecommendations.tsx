@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 豆瓣热门推荐 - 点播首页和搜索页的发现入口。
  *
@@ -44,7 +45,7 @@ function homeRecommendationKey(kind: DoubanKind, tag: string): string {
 
 function readKind(): DoubanKind {
   try {
-    const v = localStorage.getItem(KIND_KEY);
+    const v = appStorage.getItem(KIND_KEY);
     return v === "tv" ? "tv" : "movie";
   } catch {
     return "movie";
@@ -53,7 +54,7 @@ function readKind(): DoubanKind {
 
 function readTag(): string {
   try {
-    return localStorage.getItem(TAG_KEY) || "热门";
+    return appStorage.getItem(TAG_KEY) || "热门";
   } catch {
     return "热门";
   }
@@ -146,13 +147,13 @@ export default function HotRecommendations({
   const switchKind = (k: DoubanKind) => {
     setKind(k);
     try {
-      localStorage.setItem(KIND_KEY, k);
+      appStorage.setItem(KIND_KEY, k);
     } catch {}
     const next = k === "movie" ? MOVIE_TAGS : TV_TAGS;
     if (!next.includes(tag)) {
       setTag("热门");
       try {
-        localStorage.setItem(TAG_KEY, "热门");
+        appStorage.setItem(TAG_KEY, "热门");
       } catch {}
     }
   };
@@ -160,7 +161,7 @@ export default function HotRecommendations({
   const switchTag = (t: string) => {
     setTag(t);
     try {
-      localStorage.setItem(TAG_KEY, t);
+      appStorage.setItem(TAG_KEY, t);
     } catch {}
   };
 

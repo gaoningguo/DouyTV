@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -29,7 +30,7 @@ export const useLocalStore = create<LocalStore>((set, get) => ({
   hydrate: () => {
     if (get().root) return;
     try {
-      const stored = localStorage.getItem(ROOT_KEY);
+      const stored = appStorage.getItem(ROOT_KEY);
       if (stored) {
         set({ root: stored });
         // 自动扫一次（异步，不阻塞 hydrate）
@@ -40,7 +41,7 @@ export const useLocalStore = create<LocalStore>((set, get) => ({
   setRoot: (root) => {
     set({ root });
     try {
-      localStorage.setItem(ROOT_KEY, root);
+      appStorage.setItem(ROOT_KEY, root);
     } catch {}
   },
   scan: async (dir, maxDepth) => {
@@ -57,7 +58,7 @@ export const useLocalStore = create<LocalStore>((set, get) => ({
       });
       set({ videos, root: target, loading: false });
       try {
-        localStorage.setItem(ROOT_KEY, target);
+        appStorage.setItem(ROOT_KEY, target);
       } catch {}
     } catch (e) {
       set({ error: String(e), loading: false, videos: [] });

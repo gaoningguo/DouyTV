@@ -1,3 +1,5 @@
+import { appStorage } from "@/lib/appStorage";
+import { readCache, writeCache } from "@/lib/cache";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appAlert } from "@/components/AppDialog";
 import { Sheet } from "@/components/Sheet";
@@ -53,7 +55,7 @@ const TTS_RATE_STEPS = [-20, -10, 0, 10, 20, 35];
 const TTS_PITCH_STEPS = [-10, 0, 10, 20];
 const TTS_VOLUME_STEPS = [-10, 0, 10, 20];
 const CHAPTER_SAVE_INTERVAL_MS = 20000;
-const VOICES_CACHE_KEY = "douytv:book-tts-voices";
+
 
 function formatSigned(value: number, unit: "%" | "Hz"): string {
   return `${value >= 0 ? "+" : ""}${value}${unit}`;
@@ -108,7 +110,7 @@ export default function ChapterReader({
   const [chapterListDesc, setChapterListDesc] = useState(false);
   const [chapters, setChapters] = useState<BookChapter[]>([]);
   const [mode, setMode] = useState<"paginated" | "scrolled">(
-    () => (localStorage.getItem("douytv:book-chapter-mode") as "paginated" | "scrolled") || "scrolled"
+    () => (appStorage.getItem("douytv:book-chapter-mode") as "paginated" | "scrolled") || "scrolled"
   );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -176,7 +178,7 @@ export default function ChapterReader({
   }, [sourceId, tocHref]);
 
   useEffect(() => {
-    localStorage.setItem("douytv:book-chapter-mode", mode);
+    appStorage.setItem("douytv:book-chapter-mode", mode);
   }, [mode]);
 
   const orderedChapters = useMemo(
@@ -349,31 +351,20 @@ export default function ChapterReader({
   const prefetchedRef = useRef<Set<number>>(new Set());
   const blobUrlRef = useRef<string | null>(null);
 
-  // 音色列表(会话缓存 + localStorage)
+  // 音色列表按需获取，一天内复用。
   useEffect(() => {
     if (!ttsBarVisible || ttsVoices.length > 0) return;
-    try {
-      const cached = localStorage.getItem(VOICES_CACHE_KEY);
-      if (cached) {
-        const parsed = JSON.parse(cached) as BookTtsVoice[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setTtsVoices(parsed);
-          return;
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-    listBookTtsVoices()
-      .then((v) => {
-        setTtsVoices(v);
-        try {
-          localStorage.setItem(VOICES_CACHE_KEY, JSON.stringify(v));
-        } catch {
-          /* ignore */
-        }
-      })
-      .catch(() => undefined);
+    let cancelled = false;
+    void (async () => {
+      const cached = await readCache<BookTtsVoice[]>("voices", "list");
+      if (cancelled) return;
+      if (cached?.length) return setTtsVoices(cached);
+      const voices = await listBookTtsVoices();
+      if (cancelled) return;
+      setTtsVoices(voices);
+      void writeCache("voices", "list", voices, 86400000);
+    })().catch(() => undefined);
+    return () => { cancelled = true; };
   }, [ttsBarVisible, ttsVoices.length]);
 
   function stopTts(hard = false) {

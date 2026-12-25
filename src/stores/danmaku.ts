@@ -1,14 +1,15 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 弹幕用户偏好 + 后端配置。
  *
- * 持久化策略：localStorage 多键，避免一处更新触发整 blob 写。
+ * 持久化策略：appStorage 多键，避免一处更新触发整 blob 写。
  *   douytv:danmaku-source-type  builtin | custom
  *   douytv:danmaku-api-base     自定义后端 URL
  *   douytv:danmaku-token        自定义后端 token
  *   douytv:danmaku-prefs        显示设置 + 行为开关 + 过滤规则的 JSON
  *
  * 配套：弹幕的运行时 selection（当前 anime/episode）不在这里 —— 那是 per-video 状态，
- * 由 DanmakuPanel 自己管 localStorage["douytv:danmaku-memories"]。
+ * 由 DanmakuPanel 自己管 appStorage["douytv:danmaku-memories"]。
  */
 import { create } from "zustand";
 import type {
@@ -76,7 +77,7 @@ interface DanmakuStore extends Prefs {
 
 function loadPrefs(): Prefs {
   try {
-    const raw = localStorage.getItem(PREFS_KEY);
+    const raw = appStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<Prefs>;
     return { ...DEFAULT_PREFS, ...parsed };
@@ -87,7 +88,7 @@ function loadPrefs(): Prefs {
 
 function persistPrefs(prefs: Prefs) {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    appStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   } catch (e) {
     console.warn("[danmaku-store] prefs persist failed", e);
   }
@@ -107,10 +108,10 @@ export const useDanmakuStore = create<DanmakuStore>((set, get) => ({
     let apiBase = "";
     let token = "";
     try {
-      const t = localStorage.getItem(SRC_KEY);
+      const t = appStorage.getItem(SRC_KEY);
       if (t === "custom") sourceType = "custom";
-      apiBase = localStorage.getItem(BASE_KEY) || "";
-      token = localStorage.getItem(TOKEN_KEY) || "";
+      apiBase = appStorage.getItem(BASE_KEY) || "";
+      token = appStorage.getItem(TOKEN_KEY) || "";
     } catch {
       /* private */
     }
@@ -120,7 +121,7 @@ export const useDanmakuStore = create<DanmakuStore>((set, get) => ({
 
   setSourceType: (t) => {
     try {
-      localStorage.setItem(SRC_KEY, t);
+      appStorage.setItem(SRC_KEY, t);
     } catch {
       /* private */
     }
@@ -129,7 +130,7 @@ export const useDanmakuStore = create<DanmakuStore>((set, get) => ({
 
   setApiBase: (s) => {
     try {
-      localStorage.setItem(BASE_KEY, s);
+      appStorage.setItem(BASE_KEY, s);
     } catch {
       /* private */
     }
@@ -138,7 +139,7 @@ export const useDanmakuStore = create<DanmakuStore>((set, get) => ({
 
   setToken: (s) => {
     try {
-      localStorage.setItem(TOKEN_KEY, s);
+      appStorage.setItem(TOKEN_KEY, s);
     } catch {
       /* private */
     }

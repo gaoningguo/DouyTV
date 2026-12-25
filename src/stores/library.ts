@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import type { MediaItem } from "@/types/media";
 import { getDb, isSqlAvailable } from "@/lib/db";
@@ -50,7 +51,7 @@ const COMPLETION_RATIO = 0.95;
 
 function loadArr<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as T[]) : [];
@@ -61,9 +62,9 @@ function loadArr<T>(key: string): T[] {
 
 function saveArr<T>(key: string, arr: T[]) {
   try {
-    localStorage.setItem(key, JSON.stringify(arr));
+    appStorage.setItem(key, JSON.stringify(arr));
   } catch (e) {
-    console.warn(`[library] localStorage persist failed: ${key}`, e);
+    console.warn(`[library] appStorage persist failed: ${key}`, e);
   }
 }
 
@@ -206,7 +207,7 @@ async function sqlLoadAll(): Promise<{
   };
 }
 
-/** 把 localStorage 旧数据搬到 SQLite（只在首次发现时执行）。 */
+/** 把 appStorage 旧数据搬到 SQLite（只在首次发现时执行）。 */
 async function migrateLegacy(): Promise<void> {
   const oldFavs = loadArr<FavoriteRecord>(FAV_KEY);
   const oldHist = loadArr<HistoryRecord>(HIST_KEY);
@@ -214,18 +215,18 @@ async function migrateLegacy(): Promise<void> {
   try {
     for (const f of oldFavs) await sqlUpsertFavorite(f);
     for (const h of oldHist) await sqlUpsertHistory(h);
-    localStorage.removeItem(FAV_KEY);
-    localStorage.removeItem(HIST_KEY);
+    appStorage.removeItem(FAV_KEY);
+    appStorage.removeItem(HIST_KEY);
     console.info(
       `[library] migrated ${oldFavs.length} favorites + ${oldHist.length} history rows to SQLite`
     );
   } catch (e) {
-    console.error("[library] legacy migration failed (keep localStorage):", e);
+    console.error("[library] legacy migration failed (keep appStorage):", e);
   }
 }
 
 /**
- * 把 SQL/localStorage 加载的数据合并进当前 in-memory state，而不是直接覆盖。
+ * 把 SQL/appStorage 加载的数据合并进当前 in-memory state，而不是直接覆盖。
  *
  * 为什么：hydrate 是 async，用户可能在 hydrate 完成前就点了收藏 → state 已有
  * [item]。如果 hydrate 完成后 set({ favorites: sqlFavs }) 直接覆盖，用户刚加的
@@ -284,14 +285,14 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         }));
         return;
       } catch (e) {
-        console.error("[library] SQL hydrate failed, fallback to localStorage", e);
+        console.error("[library] SQL hydrate failed, fallback to appStorage", e);
       }
     }
-    // 非 Tauri / SQL 失败的兜底路径：localStorage 也按同样规则——重启清历史
+    // 非 Tauri / SQL 失败的兜底路径：appStorage 也按同样规则——重启清历史
     const favs = loadArr<FavoriteRecord>(FAV_KEY);
     saveArr<HistoryRecord>(HIST_KEY, []);
     console.info(
-      `[library] localStorage hydrate: ${favs.length} favorites, history cleared on startup`
+      `[library] appStorage hydrate: ${favs.length} favorites, history cleared on startup`
     );
     set((s) => ({
       favorites: mergeFavorites(s.favorites, favs),

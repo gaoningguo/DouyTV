@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 网络直播 store —— 收藏房间 + 当前选中平台 + 历史浏览 + 平台健康状态。
  * 房间数据是实时拉的，不持久化 —— store 只管 UI 状态。
@@ -48,7 +49,7 @@ function isValidPlatform(id: string): boolean {
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     return parsed ?? fallback;
@@ -59,7 +60,7 @@ function loadJson<T>(key: string, fallback: T): T {
 
 function persistJson(key: string, value: unknown) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    appStorage.setItem(key, JSON.stringify(value));
   } catch (e) {
     console.warn("[netlive] persist failed", key, e);
   }
@@ -77,7 +78,7 @@ export const useNetLiveStore = create<NetLiveStore>((set, get) => ({
   hydrate: () => {
     if (get().hydrated) return;
     try {
-      const ap = localStorage.getItem(ACTIVE_PLATFORM_KEY);
+      const ap = appStorage.getItem(ACTIVE_PLATFORM_KEY);
       const activePlatform: NetLivePlatformId =
         ap && isValidPlatform(ap)
           ? ap
@@ -86,7 +87,7 @@ export const useNetLiveStore = create<NetLiveStore>((set, get) => ({
       const history = loadJson<NetLiveRoom[]>(HISTORY_KEY, []);
       const health = loadJson<NetLiveStore["health"]>(HEALTH_KEY, {});
       const adultEnabled =
-        localStorage.getItem(ADULT_KEY) === "1";
+        appStorage.getItem(ADULT_KEY) === "1";
       set({
         activePlatform,
         favorites: Array.isArray(favorites) ? favorites : [],
@@ -102,7 +103,7 @@ export const useNetLiveStore = create<NetLiveStore>((set, get) => ({
 
   setActivePlatform: (p) => {
     try {
-      localStorage.setItem(ACTIVE_PLATFORM_KEY, p);
+      appStorage.setItem(ACTIVE_PLATFORM_KEY, p);
     } catch {
       /* ignore */
     }
@@ -177,7 +178,7 @@ export const useNetLiveStore = create<NetLiveStore>((set, get) => ({
 
   setAdultEnabled: (v) => {
     try {
-      localStorage.setItem(ADULT_KEY, v ? "1" : "0");
+      appStorage.setItem(ADULT_KEY, v ? "1" : "0");
     } catch {
       /* ignore */
     }
@@ -188,7 +189,7 @@ export const useNetLiveStore = create<NetLiveStore>((set, get) => ({
     )?.adult;
     if (!v && isAdultCurrent) {
       try {
-        localStorage.setItem(ACTIVE_PLATFORM_KEY, "bilibili");
+        appStorage.setItem(ACTIVE_PLATFORM_KEY, "bilibili");
       } catch {
         /* ignore */
       }

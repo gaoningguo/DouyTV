@@ -1,3 +1,4 @@
+import { readHot, writeHot } from "@/lib/hotCache";
 /**
  * 发现页「能力 provider 注册表」—— 每种源声明它支持的发现能力，聚合层只遍历
  * 「具备该能力的源」并合并去重。取代此前散落各聚合函数的 `if (source.kind===...)` 链。
@@ -142,7 +143,6 @@ const neteaseProvider: DiscoveryProvider = {
 // ───────────────────────── cyrene-aggregate（OmniParse omni）─────────────────────────
 // OmniParse /toplists 的歌曲是内联返回的(无可二次拉取的 board id)，按 board.id 缓存，
 // 详情请求命中即回放，不再重复请求后端。
-const omniBoardSongsCache = new Map<string, MusicSong[]>();
 
 const cyreneProvider: DiscoveryProvider = {
   async boards(source) {
@@ -151,10 +151,11 @@ const cyreneProvider: DiscoveryProvider = {
     const boards = await getOmniToplistBoards(source);
     return boards.map((entry) => {
       if (entry.inlineSongs && entry.inlineSongs.length > 0) {
-        omniBoardSongsCache.set(`${source.id}:${entry.id}`, entry.inlineSongs);
+        void writeHot(`board:${source.id}:${entry.id}`, entry.inlineSongs, 30 * 60 * 1000);
       }
       return {
         id: entry.id,
+        inline: !!entry.inlineSongs?.length,
         name: entry.name,
         source: "wy" as MusicPlatform,
         cover: entry.cover ?? entry.inlineSongs?.[0]?.cover,
@@ -164,8 +165,16 @@ const cyreneProvider: DiscoveryProvider = {
   },
   async boardSongs(source, board) {
     // 内联缓存命中即回放;否则榜单 id 走 /playlist?id=(和歌单详情同端点)。
-    const cached = omniBoardSongsCache.get(`${source.id}:${board.id}`);
+    if (!board.inline) return getOmniSonglistDetail(source, board.id);
+    const cached = await readHot<MusicSong[]>(`board:${source.id}:${board.id}`);
     if (cached && cached.length > 0) return cached;
+    // Inline-only boards have no playlist endpoint; reload after eviction.
+    const inline = (await getOmniToplistBoards(source).catch(() => []))
+      .find(entry => entry.id === board.id)?.inlineSongs;
+    if (inline?.length) {
+      void writeHot(`board:${source.id}:${board.id}`, inline, 30 * 60 * 1000);
+      return inline;
+    }
     return getOmniSonglistDetail(source, board.id);
   },
   // 后端为 chuxin0816 的完整 ncmapi（ncmapiy.chuxin0816.com，CyreneMusic 同款）时，

@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 
 interface DownloadSettingsStore {
@@ -25,9 +26,9 @@ export const useDownloadSettingsStore = create<DownloadSettingsStore>((set, get)
   hydrate: () => {
     if (get().hydrated) return;
     try {
-      const downloadDir = localStorage.getItem(DOWNLOAD_DIR_KEY) || "";
+      const downloadDir = appStorage.getItem(DOWNLOAD_DIR_KEY) || "";
       const concurrency = clampConcurrency(
-        Number(localStorage.getItem(DOWNLOAD_CONCURRENCY_KEY) || 2)
+        Number(appStorage.getItem(DOWNLOAD_CONCURRENCY_KEY) || 2)
       );
       set({ downloadDir, concurrency, hydrated: true });
     } catch {
@@ -38,8 +39,8 @@ export const useDownloadSettingsStore = create<DownloadSettingsStore>((set, get)
   setDownloadDir: (value) => {
     try {
       const clean = value.trim();
-      if (clean) localStorage.setItem(DOWNLOAD_DIR_KEY, clean);
-      else localStorage.removeItem(DOWNLOAD_DIR_KEY);
+      if (clean) appStorage.setItem(DOWNLOAD_DIR_KEY, clean);
+      else appStorage.removeItem(DOWNLOAD_DIR_KEY);
     } catch {}
     set({ downloadDir: value });
   },
@@ -47,7 +48,7 @@ export const useDownloadSettingsStore = create<DownloadSettingsStore>((set, get)
   setConcurrency: (value) => {
     const concurrency = clampConcurrency(value);
     try {
-      localStorage.setItem(DOWNLOAD_CONCURRENCY_KEY, String(concurrency));
+      appStorage.setItem(DOWNLOAD_CONCURRENCY_KEY, String(concurrency));
     } catch {}
     set({ concurrency });
   },

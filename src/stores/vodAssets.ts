@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 
 export interface WatchLaterRecord {
@@ -85,7 +86,7 @@ const DOWNLOADS_KEY = "douytv:vod-downloads";
 
 function loadArr<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as T[]) : [];
@@ -96,7 +97,7 @@ function loadArr<T>(key: string): T[] {
 
 function saveArr<T>(key: string, arr: T[]) {
   try {
-    localStorage.setItem(key, JSON.stringify(arr));
+    appStorage.setItem(key, JSON.stringify(arr));
   } catch (e) {
     console.warn(`[vod-assets] persist failed: ${key}`, e);
   }

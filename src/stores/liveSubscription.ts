@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import { scriptFetch } from "@/source-script/fetch";
 import { useLiveStore } from "./live";
@@ -34,7 +35,7 @@ interface LiveSubStore {
 
 function persist(subs: LiveSubscription[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(subs));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(subs));
   } catch (e) {
     console.warn("[live-sub] persist failed", e);
   }
@@ -42,7 +43,7 @@ function persist(subs: LiveSubscription[]) {
 
 function load(): LiveSubscription[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];

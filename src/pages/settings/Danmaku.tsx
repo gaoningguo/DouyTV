@@ -113,7 +113,7 @@ export default function SettingsDanmaku() {
     { ok: true; count: number } | { ok: false; msg: string } | undefined
   >();
 
-  const [stats, setStats] = useState(() => getDanmakuCacheStats());
+  const [stats, setStats] = useState({ entries: 0, approxBytes: 0, totalComments: 0 });
 
   // 新增过滤规则的输入
   const [newKw, setNewKw] = useState("");
@@ -128,7 +128,8 @@ export default function SettingsDanmaku() {
     setTokenInput(store.token);
   }, [store.apiBase, store.token]);
 
-  const refreshStats = () => setStats(getDanmakuCacheStats());
+  const refreshStats = () => getDanmakuCacheStats().then(setStats).catch(console.warn);
+  useEffect(() => { void refreshStats(); }, []);
 
   const runTest = async () => {
     setTesting(true);
@@ -452,7 +453,7 @@ export default function SettingsDanmaku() {
             type="button"
             onClick={async () => {
               if (!(await appConfirm("清除所有弹幕缓存？已下载的弹幕将丢失。", { tone: "danger" }))) return;
-              void clearAllDanmakuCache().then(refreshStats);
+              void clearAllDanmakuCache().then(refreshStats).catch(console.warn);
             }}
             className="px-4 py-2 rounded-lg text-xs tap text-cream"
             style={{ background: "var(--ink-3)", border: "1px solid var(--cream-line)" }}

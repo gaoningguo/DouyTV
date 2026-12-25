@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -125,7 +126,7 @@ export default function Live() {
   // 顶级 tab —— IPTV (传统 m3u 频道) / Network (直播平台房间)
   const [tab, setTab] = useState<"iptv" | "network">(() => {
     try {
-      const v = localStorage.getItem("douytv:live-tab");
+      const v = appStorage.getItem("douytv:live-tab");
       return v === "network" ? "network" : "iptv";
     } catch {
       return "iptv";
@@ -133,7 +134,7 @@ export default function Live() {
   });
   useEffect(() => {
     try {
-      localStorage.setItem("douytv:live-tab", tab);
+      appStorage.setItem("douytv:live-tab", tab);
     } catch {
       /* private */
     }

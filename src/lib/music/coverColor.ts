@@ -1,3 +1,4 @@
+import { readHot, writeHot } from "@/lib/hotCache";
 /**
  * 封面取色：从图片缩采样提取一个适合做主题强调色的主色。
  *
@@ -17,7 +18,7 @@ export interface CoverColor {
   deep: string;
 }
 
-const cache = new Map<string, CoverColor>();
+
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   r /= 255;
@@ -147,16 +148,16 @@ function extractFromImage(img: HTMLImageElement): CoverColor | null {
  * 异步取封面主色（带缓存）。url 应为已可加载的（代理后）地址。
  * 失败返回 null（调用方回退到默认 ember 主题）。
  */
-export function getCoverColor(url: string): Promise<CoverColor | null> {
+export async function getCoverColor(url: string): Promise<CoverColor | null> {
   if (!url) return Promise.resolve(null);
-  const cached = cache.get(url);
+  const cached = await readHot<CoverColor>("cover:" + url);
   if (cached) return Promise.resolve(cached);
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
       const color = extractFromImage(img);
-      if (color) cache.set(url, color);
+      if (color) void writeHot("cover:" + url, color, 3600000);
       resolve(color);
     };
     img.onerror = () => resolve(null);

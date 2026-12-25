@@ -1,3 +1,4 @@
+import { readCache, writeCache } from "@/lib/cache";
 /**
  * 起点中文网发现源 —— 小说首页壳子的 推荐 / 榜单 / 完结 数据。
  *
@@ -6,7 +7,7 @@
  * <script id="vite-plugin-ssr_pageContext" type="application/json"> 里,解析这个 blob
  * 即可,零接口猜测、零签名。
  *
- * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),localStorage 1h 缓存。
+ * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),SQLite 1h 缓存。
  */
 import { scriptFetch } from "@/source-script/fetch";
 import type { DiscoverItem, DiscoverSection } from "./discover";
@@ -15,46 +16,6 @@ const BASE = "https://m.qidian.com";
 const UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1";
 const CACHE_TTL_MS = 60 * 60 * 1000;
-const CACHE_PREFIX = "douytv:qidian-cache";
-
-interface CacheEntry<T> {
-  expiresAt: number;
-  value: T;
-}
-
-const memoryCache = new Map<string, CacheEntry<unknown>>();
-
-function readCache<T>(key: string): T | undefined {
-  const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
-  if (mem && mem.expiresAt > Date.now()) return mem.value;
-  if (mem) memoryCache.delete(key);
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = window.localStorage.getItem(`${CACHE_PREFIX}:${key}`);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as CacheEntry<T>;
-    if (parsed.expiresAt <= Date.now()) {
-      window.localStorage.removeItem(`${CACHE_PREFIX}:${key}`);
-      return undefined;
-    }
-    memoryCache.set(key, parsed);
-    return parsed.value;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCache<T>(key: string, value: T): void {
-  const entry: CacheEntry<T> = { expiresAt: Date.now() + CACHE_TTL_MS, value };
-  memoryCache.set(key, entry);
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${CACHE_PREFIX}:${key}`, JSON.stringify(entry));
-  } catch {
-    // 忽略配额 / 隐私模式失败
-  }
-}
-
 /** 封面:起点书籍封面 CDN,按 bid 拼(300px)。 */
 export function qidianCover(bid: string): string {
   return `https://bookcover.yuewen.com/qdbimg/349573/${bid}/300`;
@@ -126,7 +87,7 @@ function mapList(list: unknown): DiscoverItem[] {
  */
 export async function fetchQidianRecommend(count = 24): Promise<DiscoverItem[]> {
   const cacheKey = `recommend:${count}`;
-  const cached = readCache<DiscoverItem[]>(cacheKey);
+  const cached = await readCache<DiscoverItem[]>("qidian", cacheKey);
   if (cached) return cached;
   const pd = await fetchPageData("/");
   const merged = [
@@ -139,7 +100,7 @@ export async function fetchQidianRecommend(count = 24): Promise<DiscoverItem[]> 
   const items = merged
     .filter((it) => (seen.has(it.id) ? false : (seen.add(it.id), true)))
     .slice(0, count);
-  writeCache(cacheKey, items);
+  void writeCache("qidian", cacheKey, items, CACHE_TTL_MS);
   return items;
 }
 
@@ -161,11 +122,11 @@ export async function fetchQidianRank(
   count = 20
 ): Promise<DiscoverItem[]> {
   const cacheKey = `rank:${rankKey}:${count}`;
-  const cached = readCache<DiscoverItem[]>(cacheKey);
+  const cached = await readCache<DiscoverItem[]>("qidian", cacheKey);
   if (cached) return cached;
   const pd = await fetchPageData(`/rank/${encodeURIComponent(rankKey)}`);
   const items = mapList(pd.records).slice(0, count);
-  writeCache(cacheKey, items);
+  void writeCache("qidian", cacheKey, items, CACHE_TTL_MS);
   return items;
 }
 
@@ -174,7 +135,7 @@ export async function fetchQidianRank(
  */
 export async function fetchQidianFinished(count = 24): Promise<DiscoverItem[]> {
   const cacheKey = `finished:${count}`;
-  const cached = readCache<DiscoverItem[]>(cacheKey);
+  const cached = await readCache<DiscoverItem[]>("qidian", cacheKey);
   if (cached) return cached;
   const pd = await fetchPageData("/finish");
   const merged = [
@@ -186,7 +147,7 @@ export async function fetchQidianFinished(count = 24): Promise<DiscoverItem[]> {
   const items = merged
     .filter((it) => (seen.has(it.id) ? false : (seen.add(it.id), true)))
     .slice(0, count);
-  writeCache(cacheKey, items);
+  void writeCache("qidian", cacheKey, items, CACHE_TTL_MS);
   return items;
 }
 

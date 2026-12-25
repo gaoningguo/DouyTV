@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 代理 store —— 三档模式：
  *  - "auto":   读 OS 系统代理 (Rust sysproxy 命令)，无则直连
@@ -44,16 +45,16 @@ async function detectSystemProxy(): Promise<string> {
 
 function migrateLegacy(): { mode: ProxyMode; manualUrl: string } | null {
   try {
-    const legacyEnabled = localStorage.getItem(LEGACY_ENABLED_KEY);
-    const legacyUrl = localStorage.getItem(LEGACY_URL_KEY) || "";
+    const legacyEnabled = appStorage.getItem(LEGACY_ENABLED_KEY);
+    const legacyUrl = appStorage.getItem(LEGACY_URL_KEY) || "";
     if (legacyEnabled === null && !legacyUrl) return null;
     const mode: ProxyMode =
       legacyEnabled === "1" ? (legacyUrl ? "manual" : "auto") : "off";
     try {
-      localStorage.setItem(MODE_KEY, mode);
-      if (legacyUrl) localStorage.setItem(MANUAL_URL_KEY, legacyUrl);
-      localStorage.removeItem(LEGACY_ENABLED_KEY);
-      localStorage.removeItem(LEGACY_URL_KEY);
+      appStorage.setItem(MODE_KEY, mode);
+      if (legacyUrl) appStorage.setItem(MANUAL_URL_KEY, legacyUrl);
+      appStorage.removeItem(LEGACY_ENABLED_KEY);
+      appStorage.removeItem(LEGACY_URL_KEY);
     } catch {
       /* ignore */
     }
@@ -78,11 +79,11 @@ export const useProxyStore = create<ProxyStore>((set, get) => ({
         mode = legacy.mode;
         manualUrl = legacy.manualUrl;
       } else {
-        const stored = localStorage.getItem(MODE_KEY);
+        const stored = appStorage.getItem(MODE_KEY);
         if (stored === "auto" || stored === "manual" || stored === "off") {
           mode = stored;
         }
-        manualUrl = localStorage.getItem(MANUAL_URL_KEY) || "";
+        manualUrl = appStorage.getItem(MANUAL_URL_KEY) || "";
       }
     } catch {
       /* private mode */
@@ -96,7 +97,7 @@ export const useProxyStore = create<ProxyStore>((set, get) => ({
   },
   setMode: (m) => {
     try {
-      localStorage.setItem(MODE_KEY, m);
+      appStorage.setItem(MODE_KEY, m);
     } catch {
       /* ignore */
     }
@@ -104,8 +105,8 @@ export const useProxyStore = create<ProxyStore>((set, get) => ({
   },
   setManualUrl: (u) => {
     try {
-      if (u) localStorage.setItem(MANUAL_URL_KEY, u);
-      else localStorage.removeItem(MANUAL_URL_KEY);
+      if (u) appStorage.setItem(MANUAL_URL_KEY, u);
+      else appStorage.removeItem(MANUAL_URL_KEY);
     } catch {
       /* ignore */
     }

@@ -36,7 +36,8 @@ const WEAPI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWeb
 const EAPI_UA: &str = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)";
 
 const WEAPI_DOMAIN: &str = "https://music.163.com";
-const EAPI_DOMAIN: &str = "https://interface.music.163.com";
+// NeteaseCloudMusicApi util/config.json routes eapi requests here.
+const EAPI_DOMAIN: &str = "https://interfacepc.music.163.com";
 
 #[derive(Debug, Deserialize)]
 pub struct NeteaseReq {

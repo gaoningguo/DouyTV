@@ -1,3 +1,5 @@
+import { readCache, writeCache } from "@/lib/cache";
+import { readHot, writeHot } from "@/lib/hotCache";
 /**
  * 漫画发现源 —— B站漫画首页壳子的 推荐 / 畅销 / 全网热 / 完结 / 榜单。
  *
@@ -5,7 +7,7 @@
  * <script type="application/json"> 里,一次抓取即可拿到全部分区,完全免签名——
  * 不碰带 gaia WASM 签名(m2)的 ClassPage 接口。字段比 ClassPage 更全(粉丝数 / 排名 / 最新话)。
  *
- * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),localStorage 1h 缓存。
+ * 走 scriptFetch(Tauri 下 Rust ureq 绕 CORS + 跟随全局代理),SQLite 1h 缓存。
  */
 import { scriptFetch } from "@/source-script/fetch";
 import type { DiscoverItem } from "./discover";
@@ -16,7 +18,6 @@ const UA =
 /** B站漫画封面 / 图片统一带这个 Referer 防盗链。 */
 export const BILI_MANGA_REFERER = "https://manga.bilibili.com/";
 const CACHE_TTL_MS = 60 * 60 * 1000;
-const CACHE_KEY = "douytv:manga-discover-cache:home";
 
 /** 题材分类 chip(带 B站 style id,用于跳转/展示)。 */
 export interface MangaCategory {
@@ -84,42 +85,6 @@ export interface MangaHomeData {
   ranking: { JP: DiscoverItem[]; CN: DiscoverItem[]; KO: DiscoverItem[] };
   /** 分类页目录:各分区去重聚合(约 150~180 部,带 题材/地区/进度/人气)。 */
   catalog: ClassifyComic[];
-}
-
-interface CacheEntry {
-  expiresAt: number;
-  value: MangaHomeData;
-}
-let memoryCache: CacheEntry | null = null;
-
-function readCache(): MangaHomeData | undefined {
-  if (memoryCache && memoryCache.expiresAt > Date.now()) return memoryCache.value;
-  memoryCache = null;
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = window.localStorage.getItem(CACHE_KEY);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as CacheEntry;
-    if (parsed.expiresAt <= Date.now()) {
-      window.localStorage.removeItem(CACHE_KEY);
-      return undefined;
-    }
-    memoryCache = parsed;
-    return parsed.value;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCache(value: MangaHomeData): void {
-  const entry: CacheEntry = { expiresAt: Date.now() + CACHE_TTL_MS, value };
-  memoryCache = entry;
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(CACHE_KEY, JSON.stringify(entry));
-  } catch {
-    // 忽略配额失败
-  }
 }
 
 /** 榜单 / 畅销 / 完结类的漫画条目(comic_id 系列)。 */
@@ -273,7 +238,7 @@ function mergeCatalog(map: Map<string, ClassifyComic>, c: ClassifyComic): void {
 
 /** 抓 B站漫画首页,解析内联 SSR JSON → 全部分区。 */
 export async function fetchMangaHome(): Promise<MangaHomeData> {
-  const cached = readCache();
+  const cached = await readCache<MangaHomeData>("manga", "home");
   if (cached) return cached;
 
   const res = await scriptFetch(HOME, {
@@ -407,7 +372,7 @@ export async function fetchMangaHome(): Promise<MangaHomeData> {
     },
     catalog,
   };
-  writeCache(result);
+  void writeCache("manga", "home", result, CACHE_TTL_MS);
   return result;
 }
 
@@ -425,30 +390,15 @@ export interface MangaLabels {
 }
 
 const LABELS_URL = "https://manga.bilibili.com/twirp/comic.v1.Comic/AllLabel?device=pc&platform=web";
-const LABELS_CACHE_KEY = "douytv:manga-labels-cache";
-let labelsMemory: { expiresAt: number; value: MangaLabels } | null = null;
 
 /**
  * 抓 B站漫画分类页官方筛选项 —— comic.v1.Comic/AllLabel(免 gaia 签名,POST 空体即可)。
  * 返回官方原样的 题材 / 地区 / 进度 / 排序 / 收费 枚举(id + name),不自己编。
- * localStorage 缓存 24h(筛选项极少变)。
+ * SQLite 缓存 24h(筛选项极少变)。
  */
 export async function fetchMangaLabels(): Promise<MangaLabels> {
-  if (labelsMemory && labelsMemory.expiresAt > Date.now()) return labelsMemory.value;
-  if (typeof window !== "undefined") {
-    try {
-      const raw = window.localStorage.getItem(LABELS_CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { expiresAt: number; value: MangaLabels };
-        if (parsed.expiresAt > Date.now()) {
-          labelsMemory = parsed;
-          return parsed.value;
-        }
-      }
-    } catch {
-      // 忽略
-    }
-  }
+  const cached = await readCache<MangaLabels>("manga", "labels");
+  if (cached) return cached;
   const res = await scriptFetch(LABELS_URL, {
     method: "POST",
     headers: {
@@ -476,14 +426,7 @@ export async function fetchMangaLabels(): Promise<MangaLabels> {
     orders: pick(json.data.orders),
     prices: pick(json.data.prices),
   };
-  labelsMemory = { expiresAt: Date.now() + 24 * 60 * 60 * 1000, value };
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(LABELS_CACHE_KEY, JSON.stringify(labelsMemory));
-    } catch {
-      // 忽略配额
-    }
-  }
+  void writeCache("manga", "labels", value, 24 * 60 * 60 * 1000);
   return value;
 }
 
@@ -505,9 +448,7 @@ export interface MangaRankPage {
 
 const RANK_URL = (id: number) =>
   `https://manga.bilibili.com/ranking/${id}?from=manga_homepage_ranking`;
-const RANK_CACHE_PREFIX = "douytv:manga-rank-cache";
 const RANK_TTL_MS = 30 * 60 * 1000;
-const rankMemory = new Map<number, { expiresAt: number; value: MangaRankPage }>();
 
 /**
  * 抓 B站漫画高能排行页 —— /ranking/{id}(SSR 预渲染,免签名)。
@@ -515,22 +456,8 @@ const rankMemory = new Map<number, { expiresAt: number; value: MangaRankPage }>(
  * 30min 缓存。点条目走用户源解析(与首页壳子一致)。
  */
 export async function fetchMangaRanking(id = 1): Promise<MangaRankPage> {
-  const mem = rankMemory.get(id);
-  if (mem && mem.expiresAt > Date.now()) return mem.value;
-  if (typeof window !== "undefined") {
-    try {
-      const raw = window.localStorage.getItem(`${RANK_CACHE_PREFIX}:${id}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { expiresAt: number; value: MangaRankPage };
-        if (parsed.expiresAt > Date.now()) {
-          rankMemory.set(id, parsed);
-          return parsed.value;
-        }
-      }
-    } catch {
-      // 忽略
-    }
-  }
+  const cached = await readCache<MangaRankPage>("manga", `rank:${id}`);
+  if (cached) return cached;
   const res = await scriptFetch(RANK_URL(id), {
     method: "GET",
     headers: { "User-Agent": UA, Referer: BILI_MANGA_REFERER },
@@ -562,17 +489,7 @@ export async function fetchMangaRanking(id = 1): Promise<MangaRankPage> {
     defaultId: typeof rankInfo.default_id === "number" ? rankInfo.default_id : id,
     list,
   };
-  rankMemory.set(id, { expiresAt: Date.now() + RANK_TTL_MS, value });
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(
-        `${RANK_CACHE_PREFIX}:${id}`,
-        JSON.stringify({ expiresAt: Date.now() + RANK_TTL_MS, value })
-      );
-    } catch {
-      // 忽略配额
-    }
-  }
+  void writeCache("manga", `rank:${id}`, value, RANK_TTL_MS);
   return value;
 }
 
@@ -590,9 +507,7 @@ const RANK_ID_AREA: Record<number, RankArea | undefined> = {
 /** 聚合目录要抓的榜 id(9 个官方榜)。 */
 const CATALOG_RANK_IDS = [7, 11, 12, 1, 0, 2, 5, 13, 33];
 
-const CATALOG_CACHE_KEY = "douytv:manga-catalog-cache";
 const CATALOG_TTL_MS = 60 * 60 * 1000;
-let catalogMemory: { expiresAt: number; value: ClassifyComic[] } | null = null;
 
 /** 抓单个榜页,取原始 comic 数组(rankListInfo)。失败返 []。 */
 async function fetchRankRawComics(id: number): Promise<{ comics: BiliComic[]; area?: RankArea }> {
@@ -621,24 +536,11 @@ async function fetchRankRawComics(id: number): Promise<{ comics: BiliComic[]; ar
 
 /**
  * 聚合目录 —— 首页各区 + 9 个官方榜的真实漫画,去重合并。全 B站真数据,零签名。
- * 内存 + localStorage 1h 缓存。分类页调它拿全量,再本地筛选 + 分批渲染。
+ * SQLite 1h 缓存。分类页调它拿全量,再本地筛选 + 分批渲染。
  */
 export async function fetchMangaCatalog(): Promise<ClassifyComic[]> {
-  if (catalogMemory && catalogMemory.expiresAt > Date.now()) return catalogMemory.value;
-  if (typeof window !== "undefined") {
-    try {
-      const raw = window.localStorage.getItem(CATALOG_CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { expiresAt: number; value: ClassifyComic[] };
-        if (parsed.expiresAt > Date.now()) {
-          catalogMemory = parsed;
-          return parsed.value;
-        }
-      }
-    } catch {
-      // 忽略
-    }
-  }
+  const cached = await readCache<ClassifyComic[]>("manga", "catalog");
+  if (cached) return cached;
 
   const map = new Map<string, ClassifyComic>();
 
@@ -660,14 +562,7 @@ export async function fetchMangaCatalog(): Promise<ClassifyComic[]> {
   }
 
   const value = [...map.values()];
-  catalogMemory = { expiresAt: Date.now() + CATALOG_TTL_MS, value };
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(catalogMemory));
-    } catch {
-      // 忽略配额
-    }
-  }
+  void writeCache("manga", "catalog", value, CATALOG_TTL_MS);
   return value;
 }
 
@@ -772,14 +667,13 @@ async function fetchClassifyOnce(q: MangaClassifyQuery, order: number): Promise<
  * 真实分类查询 —— 按筛选条件抓移动端 SSR,合并 3 种排序去重(~40 条真实数据)。
  * 返回匹配的漫画 + 端点内嵌的官方筛选项。5min 缓存(按筛选组合)。
  */
-const classifyMemory = new Map<string, { expiresAt: number; value: MangaClassifyResult }>();
 const CLASSIFY_TTL_MS = 5 * 60 * 1000;
 
 export async function fetchMangaClassify(q: MangaClassifyQuery): Promise<MangaClassifyResult> {
   const primary = q.orders ?? 0;
   const key = `${q.styles}:${q.areas}:${q.status}:${q.prices}:${q.special}:${primary}`;
-  const mem = classifyMemory.get(key);
-  if (mem && mem.expiresAt > Date.now()) return mem.value;
+  const cached = await readHot<MangaClassifyResult>("classify:" + key);
+  if (cached) return cached;
 
   // 把选中的排序放在合并首位(去重保序 → 选中排序的名次主导列表顺序),再并上其它排序加深。
   const orders = [primary, ...CLASSIFY_MERGE_ORDERS.filter((o) => o !== primary)];
@@ -796,7 +690,7 @@ export async function fetchMangaClassify(q: MangaClassifyQuery): Promise<MangaCl
   }
   if (!anyOk) throw new Error("B站分类数据获取失败");
   const value: MangaClassifyResult = { list: [...map.values()], labels };
-  classifyMemory.set(key, { expiresAt: Date.now() + CLASSIFY_TTL_MS, value });
+  void writeHot("classify:" + key, value, CLASSIFY_TTL_MS);
   return value;
 }
 

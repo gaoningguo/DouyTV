@@ -1,14 +1,15 @@
+import { appStorage } from "@/lib/appStorage";
 // 小说模块配置读取 —— 替代 MoonTVPlus 服务端 getConfig()/env。
 //
 // MoonTVPlus 的 legado.client / opds.client 通过 `resolveLegadoConfig()` /
 // `resolveOPDSConfig()` 从服务端 admin config + env 拿书源。DouyTV 没有服务端,
-// 书源来自 book store 落到 localStorage 的三份数据:
+// 书源来自 book store 落到 appStorage 的三份数据:
 //   - 手动添加的书源(OPDS/Legado 单条)         → douytv:book-sources
 //   - Legado 订阅元数据(实际书源在 subscription-store 分块) → douytv:book-subscriptions
 //   - 阅读/TTS 设置                               → douytv:book-settings
 //
 // 引擎(legado/opds client)直接读这里,避免和 zustand store 循环依赖。store 写、
-// config 读,同一批 localStorage key。
+// config 读,同一批 appStorage key。
 
 import { legadoSubscriptionStore } from "./subscription-store";
 import type { BookSource, LegadoSubscriptionMeta } from "./types";
@@ -19,7 +20,7 @@ export const BOOK_SETTINGS_KEY = "douytv:book-settings";
 
 function loadArr<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as T[]) : [];

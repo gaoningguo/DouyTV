@@ -1,3 +1,7 @@
+import { clearCachedFiles } from "@/lib/book/blobCache";
+import { appStorage, flushAppStorage, isAppSetting } from "@/lib/appStorage";
+import { clearCache } from "@/lib/cache";
+import { clearHot } from "@/lib/hotCache";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useScriptStore } from "@/stores/scripts";
@@ -30,10 +34,8 @@ import {
 
 function snapshotAppData(): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key || !key.startsWith("douytv:")) continue;
-    const raw = localStorage.getItem(key);
+  for (const key of appStorage.keys()) {
+    const raw = appStorage.getItem(key);
     if (raw === null) continue;
     try {
       out[key] = JSON.parse(raw);
@@ -44,13 +46,11 @@ function snapshotAppData(): Record<string, unknown> {
   return out;
 }
 
-function clearAllAppData() {
-  const toRemove: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key && key.startsWith("douytv:")) toRemove.push(key);
-  }
-  for (const key of toRemove) localStorage.removeItem(key);
+async function clearAllAppData() {
+  for (const key of appStorage.keys()) appStorage.removeItem(key);
+  await Promise.all([flushAppStorage(), clearCache(), clearHot(), clearCachedFiles(true)]);
+  sessionStorage.removeItem("douytv:search-last-state");
+  sessionStorage.removeItem("douytv:vod-home-scroll");
 }
 
 function exportBackup() {
@@ -76,18 +76,20 @@ function exportBackup() {
 async function importBackup(file: File): Promise<number> {
   const text = await file.text();
   const parsed = JSON.parse(text);
-  if (!parsed || typeof parsed !== "object" || !parsed.data) {
+  if (!parsed || parsed.app !== "DouyTV" || !parsed.data || typeof parsed.data !== "object" || Array.isArray(parsed.data)) {
     throw new Error("文件格式不正确，缺少 data 字段");
   }
-  clearAllAppData();
+  if (!Object.keys(parsed.data).some(isAppSetting)) throw new Error("没有可导入的应用数据");
+  for (const key of appStorage.keys()) appStorage.removeItem(key);
   let count = 0;
   for (const [key, value] of Object.entries(
     parsed.data as Record<string, unknown>
   )) {
-    if (!key.startsWith("douytv:")) continue;
-    localStorage.setItem(key, JSON.stringify(value));
+    if (!isAppSetting(key)) continue;
+    appStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
     count++;
   }
+  await Promise.all([flushAppStorage(), clearCache(), clearHot()]);
   return count;
 }
 
@@ -173,7 +175,7 @@ export default function Settings() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      if (!(await appConfirm(`从「${file.name}」导入将先清除当前数据，确认继续？`, { tone: "warning" }))) {
+      if (!(await appConfirm(`从「${file.name}」导入将替换应用设置、脚本和订阅配置，确认继续？`, { tone: "warning" }))) {
         e.target.value = "";
         return;
       }
@@ -190,14 +192,18 @@ export default function Settings() {
   const onClearAll = async () => {
     if (
       !(await appConfirm(
-        "确认清除所有数据？将移除脚本、收藏、历史、直播频道、订阅和扫描记录，无法恢复。",
+        "确认清除应用设置、脚本、订阅配置及缓存？独立数据库中的收藏、书架、历史和本地曲库将保留。",
         { tone: "danger" }
       ))
     ) {
       return;
     }
-    clearAllAppData();
-    window.location.reload();
+    try {
+      await clearAllAppData();
+      window.location.reload();
+    } catch (error) {
+      await appAlert("清除失败：" + String(error), { tone: "warning" });
+    }
   };
 
   const enabledCount = scripts.filter((s) => s.enabled).length;
@@ -430,7 +436,7 @@ export default function Settings() {
               <div className="flex-1 text-left">
                 <p className="text-sm font-display font-semibold">导出备份</p>
                 <p className="text-[11px] text-cream-faint mt-0.5">
-                  JSON 文件包含脚本、收藏、历史和订阅
+                  包含应用设置、脚本和订阅配置，不含独立数据表及缓存
                 </p>
               </div>
               <IconChevronRight size={14} className="text-cream-faint" />
@@ -457,7 +463,7 @@ export default function Settings() {
               <div className="flex-1 text-left">
                 <p className="text-sm font-display font-semibold">导入备份</p>
                 <p className="text-[11px] text-cream-faint mt-0.5">
-                  从 JSON 恢复，导入前会清空当前数据
+                  从 JSON 恢复应用设置、脚本和订阅配置
                 </p>
               </div>
               <IconChevronRight size={14} className="text-cream-faint" />
@@ -489,7 +495,7 @@ export default function Settings() {
                 <IconTrash size={16} />
               </span>
               <div className="flex-1 text-left">
-                <p className="text-sm font-display font-semibold">清除所有数据</p>
+                <p className="text-sm font-display font-semibold">清除应用设置和缓存</p>
                 <p className="text-[11px] opacity-70 mt-0.5">不可恢复</p>
               </div>
               <IconChevronRight size={14} />

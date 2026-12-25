@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import {
   createBuiltinNeteaseSource,
@@ -211,7 +212,7 @@ function normalizeUnblockSources(input?: string[]): UnblockSource[] {
 
 function loadState(): PersistedMusicState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : {};
@@ -252,7 +253,7 @@ function persist(state: MusicStore) {
     unblockSources: state.unblockSources,
   };
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (error) {
     console.warn("[music] persist failed", error);
   }

@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 代理池 store —— 【服务端后端方案 / approach B,反应式极简版】
  *
@@ -154,11 +155,11 @@ export const useProxyPoolStore = create<ProxyPoolStore>((set, get) => ({
     let protocol: PoolProtocol = "http";
     let speed: PoolSpeed = "fast";
     try {
-      enabled = localStorage.getItem(ENABLED_KEY) === "1";
-      server = normalizeServer(localStorage.getItem(SERVER_KEY) || "");
-      const p = localStorage.getItem(PROTOCOL_KEY);
+      enabled = appStorage.getItem(ENABLED_KEY) === "1";
+      server = normalizeServer(appStorage.getItem(SERVER_KEY) || "");
+      const p = appStorage.getItem(PROTOCOL_KEY);
       if (p === "http" || p === "https") protocol = p;
-      const s = localStorage.getItem(SPEED_KEY);
+      const s = appStorage.getItem(SPEED_KEY);
       if (s === "fast" || s === "good" || s === "") speed = s;
     } catch {
       /* private mode */
@@ -169,7 +170,7 @@ export const useProxyPoolStore = create<ProxyPoolStore>((set, get) => ({
 
   setEnabled: (v) => {
     try {
-      localStorage.setItem(ENABLED_KEY, v ? "1" : "0");
+      appStorage.setItem(ENABLED_KEY, v ? "1" : "0");
     } catch {
       /* ignore */
     }
@@ -180,8 +181,8 @@ export const useProxyPoolStore = create<ProxyPoolStore>((set, get) => ({
   setServer: (u) => {
     const server = normalizeServer(u);
     try {
-      if (server) localStorage.setItem(SERVER_KEY, server);
-      else localStorage.removeItem(SERVER_KEY);
+      if (server) appStorage.setItem(SERVER_KEY, server);
+      else appStorage.removeItem(SERVER_KEY);
     } catch {
       /* ignore */
     }
@@ -191,7 +192,7 @@ export const useProxyPoolStore = create<ProxyPoolStore>((set, get) => ({
 
   setProtocol: (protocol) => {
     try {
-      localStorage.setItem(PROTOCOL_KEY, protocol);
+      appStorage.setItem(PROTOCOL_KEY, protocol);
     } catch {
       /* ignore */
     }
@@ -200,7 +201,7 @@ export const useProxyPoolStore = create<ProxyPoolStore>((set, get) => ({
 
   setSpeed: (speed) => {
     try {
-      localStorage.setItem(SPEED_KEY, speed);
+      appStorage.setItem(SPEED_KEY, speed);
     } catch {
       /* ignore */
     }

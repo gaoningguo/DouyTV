@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 源站寻片浏览状态 store —— 让「源站寻片」列表页和「播放页播放列表抽屉」共享同一份数据。
  *
@@ -25,7 +26,7 @@ export type BrowseMode = "browse" | "search";
 
 function readStored(key: string): string {
   try {
-    return localStorage.getItem(key) || "";
+    return appStorage.getItem(key) || "";
   } catch {
     return "";
   }
@@ -33,8 +34,8 @@ function readStored(key: string): string {
 
 function writeStored(key: string, value: string) {
   try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
+    if (value) appStorage.setItem(key, value);
+    else appStorage.removeItem(key);
   } catch {
     /* private mode */
   }

@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import { getDb, isSqlAvailable } from "@/lib/db";
 import {
@@ -16,9 +17,9 @@ import {
 } from "@/lib/book/types";
 
 // 小说模块 store。
-//   - 手动书源(OPDS/Legado 单条) + Legado 订阅元数据 + 阅读/TTS 设置 → localStorage
+//   - 手动书源(OPDS/Legado 单条) + Legado 订阅元数据 + 阅读/TTS 设置 → appStorage
 //     (引擎 config.ts 直接读这些 key,store 只负责写)
-//   - 书架 + 阅读记录 → SQLite(isSqlAvailable 时),否则 localStorage 兜底
+//   - 书架 + 阅读记录 → SQLite(isSqlAvailable 时),否则 appStorage 兜底
 // 与 library/manga store 一致:hydrate 时 merge 而非覆盖。
 
 const SHELF_KEY = "douytv:book-shelf";
@@ -50,7 +51,7 @@ export const DEFAULT_BOOK_SETTINGS: BookSettings = {
 
 function loadArr<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as T[]) : [];
@@ -61,15 +62,15 @@ function loadArr<T>(key: string): T[] {
 
 function saveArr<T>(key: string, arr: T[]): void {
   try {
-    localStorage.setItem(key, JSON.stringify(arr));
+    appStorage.setItem(key, JSON.stringify(arr));
   } catch (e) {
-    console.warn(`[book] localStorage persist failed: ${key}`, e);
+    console.warn(`[book] appStorage persist failed: ${key}`, e);
   }
 }
 
 function loadSettings(): BookSettings {
   try {
-    const raw = localStorage.getItem(BOOK_SETTINGS_KEY);
+    const raw = appStorage.getItem(BOOK_SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_BOOK_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<BookSettings>;
     return { ...DEFAULT_BOOK_SETTINGS, ...parsed };
@@ -163,8 +164,9 @@ function rowToRecord(r: RecordRow): BookReadRecord {
 async function sqlUpsertShelf(item: BookShelfItem): Promise<void> {
   const db = await getDb();
   await db.execute(
-    "INSERT OR REPLACE INTO book_shelf (source_id, source_name, book_id, title, author, cover, format, detail_href, acquisition_href, progress_percent, last_read_time, last_locator_type, last_locator_value, last_chapter_title, save_time) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+    "INSERT OR REPLACE INTO book_shelf (item_key, source_id, source_name, book_id, title, author, cover, format, detail_href, acquisition_href, progress_percent, last_read_time, last_locator_type, last_locator_value, last_chapter_title, save_time) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
     [
+      bookItemKey(item.sourceId, item.bookId),
       item.sourceId,
       item.sourceName,
       item.bookId,
@@ -174,7 +176,7 @@ async function sqlUpsertShelf(item: BookShelfItem): Promise<void> {
       item.format ?? null,
       item.detailHref ?? null,
       item.acquisitionHref ?? null,
-      item.progressPercent ?? null,
+      item.progressPercent ?? 0,
       item.lastReadTime ?? null,
       item.lastLocatorType ?? null,
       item.lastLocatorValue ?? null,
@@ -195,8 +197,9 @@ async function sqlDeleteShelf(sourceId: string, bookId: string): Promise<void> {
 async function sqlUpsertRecord(record: BookReadRecord): Promise<void> {
   const db = await getDb();
   await db.execute(
-    "INSERT OR REPLACE INTO book_records (source_id, source_name, book_id, title, author, cover, format, detail_href, acquisition_href, locator_type, locator_value, locator_href, locator_chapter_title, progress_percent, chapter_title, chapter_href, save_time) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+    "INSERT OR REPLACE INTO book_history (item_key, source_id, source_name, book_id, title, author, cover, format, detail_href, acquisition_href, locator_type, locator_value, locator_href, locator_chapter_title, progress_percent, chapter_title, chapter_href, save_time) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
     [
+      bookItemKey(record.sourceId, record.bookId),
       record.sourceId,
       record.sourceName,
       record.bookId,
@@ -217,14 +220,14 @@ async function sqlUpsertRecord(record: BookReadRecord): Promise<void> {
     ]
   );
   await db.execute(
-    "DELETE FROM book_records WHERE (source_id, book_id) IN (SELECT source_id, book_id FROM book_records ORDER BY save_time DESC LIMIT -1 OFFSET $1)",
+    "DELETE FROM book_history WHERE (source_id, book_id) IN (SELECT source_id, book_id FROM book_history ORDER BY save_time DESC LIMIT -1 OFFSET $1)",
     [RECORD_LIMIT]
   );
 }
 
 async function sqlClearRecords(): Promise<void> {
   const db = await getDb();
-  await db.execute("DELETE FROM book_records");
+  await db.execute("DELETE FROM book_history");
 }
 
 async function sqlLoadAll(): Promise<{
@@ -236,7 +239,7 @@ async function sqlLoadAll(): Promise<{
     "SELECT * FROM book_shelf ORDER BY save_time DESC"
   );
   const records = await db.select<RecordRow[]>(
-    "SELECT * FROM book_records ORDER BY save_time DESC LIMIT $1",
+    "SELECT * FROM book_history ORDER BY save_time DESC LIMIT $1",
     [RECORD_LIMIT]
   );
   return { shelf: shelf.map(rowToShelf), records: records.map(rowToRecord) };
@@ -313,8 +316,8 @@ function persistSubscriptions(subs: LegadoSubscriptionMeta[]): void {
 
 /**
  * hydrate 期间(await SQL 迁移可达数百 ms)用户可能已 addSource/syncSubscription。
- * 结束时的 set 必须与内存态 merge、而非用开头的 localStorage 快照覆盖,否则刚导入的源被清掉
- * (localStorage 已存,所以重启后又出现——正是"导入后收缩页 0 源"的现象)。
+ * 结束时的 set 必须与内存态 merge、而非用开头的 appStorage 快照覆盖,否则刚导入的源被清掉
+ * (appStorage 已存,所以重启后又出现——正是"导入后收缩页 0 源"的现象)。
  * 内存态(in-flight)优先:按 id 去重,st 里已有的覆盖 loaded。
  */
 function mergeById<T extends { id: string }>(inflight: T[], loaded: T[]): T[] {
@@ -350,8 +353,8 @@ export const useBookStore = create<BookStore>((set, get) => ({
           if (localShelf.length || localRecords.length) {
             for (const s of localShelf) await sqlUpsertShelf(s).catch(() => {});
             for (const r of localRecords) await sqlUpsertRecord(r).catch(() => {});
-            localStorage.removeItem(SHELF_KEY);
-            localStorage.removeItem(RECORD_KEY);
+            appStorage.removeItem(SHELF_KEY);
+            appStorage.removeItem(RECORD_KEY);
           }
           const { shelf, records } = await sqlLoadAll();
           set((st) => ({
@@ -364,7 +367,7 @@ export const useBookStore = create<BookStore>((set, get) => ({
           }));
           return;
         } catch (e) {
-          console.error("[book] SQL hydrate failed, fallback localStorage", e);
+          console.error("[book] SQL hydrate failed, fallback appStorage", e);
         }
       }
       set((st) => ({
@@ -437,7 +440,7 @@ export const useBookStore = create<BookStore>((set, get) => ({
     const next = { ...get().settings, ...patch };
     set({ settings: next });
     try {
-      localStorage.setItem(BOOK_SETTINGS_KEY, JSON.stringify(next));
+      appStorage.setItem(BOOK_SETTINGS_KEY, JSON.stringify(next));
     } catch (e) {
       console.warn("[book] settings persist failed", e);
     }

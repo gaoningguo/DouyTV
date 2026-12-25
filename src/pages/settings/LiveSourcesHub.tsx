@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 /**
  * 直播管理 —— 双 Tab 布局
  *   ┌─ IPTV ─┬─ 网络直播 ─┐
@@ -28,13 +29,13 @@ type Tab = "iptv" | "netlive";
 const LIVE_TAB_KEY = "douytv:live-hub-tab";
 
 function readLiveTab(): Tab {
-  try { const v = localStorage.getItem(LIVE_TAB_KEY); if (v === "netlive") return v; } catch {}
+  try { const v = appStorage.getItem(LIVE_TAB_KEY); if (v === "netlive") return v; } catch {}
   return "iptv";
 }
 
 export default function LiveSourcesHub() {
   const [tab, setTab] = useState<Tab>(readLiveTab);
-  useEffect(() => { try { localStorage.setItem(LIVE_TAB_KEY, tab); } catch {} }, [tab]);
+  useEffect(() => { try { appStorage.setItem(LIVE_TAB_KEY, tab); } catch {} }, [tab]);
 
   const hydrateLive = useLiveStore((s) => s.hydrate);
   const hydrateSubs = useLiveSubStore((s) => s.hydrate);

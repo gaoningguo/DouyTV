@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api", "protocol-asset", "tray-icon", "image-png"] }
 tauri-plugin-fs = "2"
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -79,6 +80,12 @@ lofty = "0.21"
 sysproxy = "0.3"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+grammers-client = "0.12"
+# The built-in sqlite-storage bundles libsql, which conflicts with SQLx's SQLite.
+grammers-session = { version = "0.12", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 panic = "abort"

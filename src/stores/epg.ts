@@ -1,11 +1,12 @@
+import { appStorage } from "@/lib/appStorage";
+import { clearCache, readCache, writeCache } from "@/lib/cache";
 import { create } from "zustand";
 import { scriptFetch } from "@/source-script/fetch";
 import { parseXmlTv, type EpgProgramme } from "@/lib/epg";
 
 const URL_KEY = "douytv:epg-url";
-const CACHE_KEY = "douytv:epg-cache";
+let generation = 0;
 const CACHE_TTL_MS = 6 * 3600 * 1000;
-const CACHE_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 更大就跳过 parse 直接重新拉
 
 interface EpgStore {
   url: string;
@@ -30,80 +31,55 @@ export const useEpgStore = create<EpgStore>((set, get) => ({
     // 先同步读 url（小），缓存 parse 异步化避免主线程阻塞数 MB JSON
     let url = "";
     try {
-      url = localStorage.getItem(URL_KEY) || "";
+      url = appStorage.getItem(URL_KEY) || "";
     } catch {}
     set({ url, hydrated: true });
 
-    const parseAsync = () => {
-      let programmes: Record<string, EpgProgramme[]> = {};
-      let updatedAt: number | undefined;
-      let oversized = false;
-      try {
-        const raw = localStorage.getItem(CACHE_KEY);
-        if (raw) {
-          if (raw.length > CACHE_MAX_BYTES) {
-            oversized = true;
-          } else {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === "object") {
-              programmes = parsed.programmes || {};
-              updatedAt = parsed.updatedAt;
-            }
-          }
-        }
-      } catch {
-        /* ignore */
-      }
-      set({ programmes, updatedAt });
-      const needRefresh =
-        url &&
-        (oversized || !updatedAt || Date.now() - updatedAt > CACHE_TTL_MS);
-      if (needRefresh) void get().refresh();
-    };
-
-    if (typeof window !== "undefined") {
-      window.setTimeout(parseAsync, 0);
-    } else {
-      parseAsync();
-    }
+    if (!url) return;
+    const id = ++generation;
+    void readCache<Pick<EpgStore, "programmes" | "updatedAt">>("epg", url).then((cached) => {
+      if (id !== generation) return;
+      if (cached?.programmes) set({ programmes: cached.programmes, updatedAt: cached.updatedAt });
+      else void get().refresh();
+    });
   },
   setUrl: (url) => {
     try {
-      if (url) localStorage.setItem(URL_KEY, url);
-      else localStorage.removeItem(URL_KEY);
+      if (url) appStorage.setItem(URL_KEY, url);
+      else appStorage.removeItem(URL_KEY);
     } catch {}
-    set({ url });
+    if (url !== get().url) {
+      ++generation;
+      set({ url, programmes: {}, updatedAt: undefined, error: undefined, loading: false });
+      void clearCache("epg").catch(console.warn);
+    }
     if (url) void get().refresh();
-    else set({ programmes: {}, updatedAt: undefined });
   },
   refresh: async () => {
     const { url } = get();
     if (!url) return;
+    const id = ++generation;
     set({ loading: true, error: undefined });
     try {
       const res = await scriptFetch(url, { timeout: 30_000 });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const xml = await res.text();
+      if (id !== generation) return;
       const programmes = parseXmlTv(xml);
       const updatedAt = Date.now();
       set({ programmes, updatedAt, loading: false });
-      try {
-        localStorage.setItem(
-          CACHE_KEY,
-          JSON.stringify({ programmes, updatedAt })
-        );
-      } catch {
-        /* quota — keep in memory only */
-      }
+      void writeCache("epg", url, { programmes, updatedAt }, CACHE_TTL_MS);
     } catch (e) {
+      if (id !== generation) return;
       set({ loading: false, error: (e as Error)?.message ?? String(e) });
     }
   },
   clear: () => {
     try {
-      localStorage.removeItem(URL_KEY);
-      localStorage.removeItem(CACHE_KEY);
+      appStorage.removeItem(URL_KEY);
     } catch {}
-    set({ url: "", programmes: {}, updatedAt: undefined });
+    ++generation;
+    void clearCache("epg").catch(console.warn);
+    set({ url: "", programmes: {}, updatedAt: undefined, loading: false, error: undefined });
   },
 }));

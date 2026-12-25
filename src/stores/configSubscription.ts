@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import { scriptFetch } from "@/source-script/fetch";
 import {
@@ -49,27 +50,27 @@ function nanoid(): string {
 }
 
 function persist(subs: ConfigSubscription[]) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(subs)); } catch {}
+  try { appStorage.setItem(STORAGE_KEY, JSON.stringify(subs)); } catch {}
 }
 
 function loadFromStorage(): ConfigSubscription[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = appStorage.getItem(STORAGE_KEY);
     if (raw) return JSON.parse(raw) as ConfigSubscription[];
   } catch {}
   // Migrate legacy single-subscription
   try {
-    const url = localStorage.getItem(LEGACY_URL_KEY);
+    const url = appStorage.getItem(LEGACY_URL_KEY);
     if (url) {
-      const auto = localStorage.getItem(LEGACY_AUTO_KEY) === "true";
-      const u = localStorage.getItem(LEGACY_UPDATED_KEY);
+      const auto = appStorage.getItem(LEGACY_AUTO_KEY) === "true";
+      const u = appStorage.getItem(LEGACY_UPDATED_KEY);
       const sub: ConfigSubscription = {
         id: nanoid(), name: new URL(url).hostname, url, autoUpdate: auto,
         updatedAt: u ? Number(u) : undefined,
       };
-      localStorage.removeItem(LEGACY_URL_KEY);
-      localStorage.removeItem(LEGACY_UPDATED_KEY);
-      localStorage.removeItem(LEGACY_AUTO_KEY);
+      appStorage.removeItem(LEGACY_URL_KEY);
+      appStorage.removeItem(LEGACY_UPDATED_KEY);
+      appStorage.removeItem(LEGACY_AUTO_KEY);
       persist([sub]);
       return [sub];
     }

@@ -1,3 +1,4 @@
+import { appStorage } from "@/lib/appStorage";
 import { create } from "zustand";
 import { getDb, isSqlAvailable } from "@/lib/db";
 import {
@@ -9,8 +10,8 @@ import {
 } from "@/lib/manga/types";
 
 // 漫画模块 store。
-//   - Suwayomi 连接配置(serverUrl/鉴权/默认语言/限定源) → localStorage(可离线改)
-//   - 书架 + 阅读历史 → SQLite(isSqlAvailable 时),否则 localStorage 兜底
+//   - Suwayomi 连接配置(serverUrl/鉴权/默认语言/限定源) → appStorage(可离线改)
+//   - 书架 + 阅读历史 → SQLite(isSqlAvailable 时),否则 appStorage 兜底
 // 与 library store 一致:hydrate 时 merge 而非覆盖,避免 hydrate 前的用户操作被冲掉。
 
 const CONFIG_KEY = "douytv:manga-config";
@@ -38,7 +39,7 @@ export const DEFAULT_MANGA_READER_SETTINGS: MangaReaderSettings = {
 
 function loadReaderSettings(): MangaReaderSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
+    const raw = appStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_MANGA_READER_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<MangaReaderSettings>;
     return {
@@ -53,7 +54,7 @@ function loadReaderSettings(): MangaReaderSettings {
 
 function saveReaderSettings(settings: MangaReaderSettings): void {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    appStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch (e) {
     console.warn("[manga] reader settings persist failed", e);
   }
@@ -61,7 +62,7 @@ function saveReaderSettings(settings: MangaReaderSettings): void {
 
 function loadArr<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = appStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as T[]) : [];
@@ -72,15 +73,15 @@ function loadArr<T>(key: string): T[] {
 
 function saveArr<T>(key: string, arr: T[]): void {
   try {
-    localStorage.setItem(key, JSON.stringify(arr));
+    appStorage.setItem(key, JSON.stringify(arr));
   } catch (e) {
-    console.warn(`[manga] localStorage persist failed: ${key}`, e);
+    console.warn(`[manga] appStorage persist failed: ${key}`, e);
   }
 }
 
 function loadConfig(): SuwayomiConfig {
   try {
-    const raw = localStorage.getItem(CONFIG_KEY);
+    const raw = appStorage.getItem(CONFIG_KEY);
     if (!raw) return { ...DEFAULT_SUWAYOMI_CONFIG };
     const parsed = JSON.parse(raw) as Partial<SuwayomiConfig>;
     return { ...DEFAULT_SUWAYOMI_CONFIG, ...parsed };
@@ -91,7 +92,7 @@ function loadConfig(): SuwayomiConfig {
 
 function saveConfig(config: SuwayomiConfig): void {
   try {
-    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    appStorage.setItem(CONFIG_KEY, JSON.stringify(config));
   } catch (e) {
     console.warn("[manga] config persist failed", e);
   }
@@ -316,13 +317,13 @@ export const useMangaStore = create<MangaStore>((set, get) => ({
       try {
         const localShelf = loadArr<MangaShelfItem>(SHELF_KEY);
         const localHistory = loadArr<MangaReadRecord>(HISTORY_KEY);
-        // 一次性迁移旧 localStorage 数据到 SQLite
+        // 一次性迁移旧 appStorage 数据到 SQLite
         if (localShelf.length || localHistory.length) {
           for (const s of localShelf) await sqlUpsertShelf(s).catch(() => {});
           for (const h of localHistory)
             await sqlUpsertHistory(h).catch(() => {});
-          localStorage.removeItem(SHELF_KEY);
-          localStorage.removeItem(HISTORY_KEY);
+          appStorage.removeItem(SHELF_KEY);
+          appStorage.removeItem(HISTORY_KEY);
         }
         const { shelf, history } = await sqlLoadAll();
         set((st) => ({
@@ -334,7 +335,7 @@ export const useMangaStore = create<MangaStore>((set, get) => ({
         }));
         return;
       } catch (e) {
-        console.error("[manga] SQL hydrate failed, fallback localStorage", e);
+        console.error("[manga] SQL hydrate failed, fallback appStorage", e);
       }
     }
     set((st) => ({
