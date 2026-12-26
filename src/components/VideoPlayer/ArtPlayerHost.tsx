@@ -412,6 +412,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
         item.url,
         item.streamType,
         item.headers,
+        item.http2,
         filterAds,
         proxyEnabled,
         proxyUrl,

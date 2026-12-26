@@ -12,6 +12,8 @@ export interface MediaItem {
   url?: string;
   streamType?: "auto" | "mp4" | "hls" | "dash" | "flv" | "chunked-mp4" | "sample-aes-mp4" | "agora-rtc";
   headers?: Record<string, string>;
+  /** 点播插件为当前播放地址选择的 dyproxy 传输方式。 */
+  http2?: boolean;
   duration?: number;
   sourceId?: string;
   sourceName?: string;

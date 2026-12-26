@@ -9,7 +9,9 @@ import {
 import type {
   ScriptDescriptor,
   ScriptEpisode,
+  ScriptResolveResult,
 } from "@/source-script/types";
+import { playbackFields } from "@/lib/proxy";
 import type { MediaItem } from "@/types/media";
 import { rankAndShuffle } from "@/lib/recommend";
 
@@ -27,14 +29,13 @@ async function vodToMediaItem(
     const needResolve =
       typeof ep === "string" ? true : ep.needResolve !== false;
 
-    let resolved = { url: playUrl, type: "auto" as const, headers: {} };
+    let resolved: ScriptResolveResult = { url: playUrl };
     if (needResolve) {
-      const r = await callResolvePlayUrl(script, {
+      resolved = await callResolvePlayUrl(script, {
         playUrl,
         sourceId: playback.sourceId,
         episodeIndex: 0,
       });
-      resolved = { url: r.url, type: (r.type ?? "auto") as "auto", headers: r.headers ?? {} };
     }
 
     return {
@@ -43,9 +44,7 @@ async function vodToMediaItem(
       title: vod.title,
       poster: vod.poster,
       posterHeaders: vod.poster_headers,
-      url: resolved.url,
-      streamType: resolved.type,
-      headers: resolved.headers,
+      ...playbackFields(resolved),
       year: vod.year,
       description: vod.desc,
       remarks: vod.vod_remarks,
@@ -217,31 +216,20 @@ export function useFeed() {
       const playUrl = typeof ep === "string" ? ep : ep.playUrl;
       const needResolve =
         typeof ep === "string" ? true : ep.needResolve !== false;
-      let resolved: { url: string; type: MediaItem["streamType"]; headers: Record<string, string> } = {
-        url: playUrl,
-        type: "auto",
-        headers: {},
-      };
+      let resolved: ScriptResolveResult = { url: playUrl };
       if (needResolve) {
-        const r = await callResolvePlayUrl(script, {
+        resolved = await callResolvePlayUrl(script, {
           playUrl,
           sourceId: item.sourceId,
           episodeIndex,
         });
-        resolved = {
-          url: r.url,
-          type: (r.type ?? "auto") as MediaItem["streamType"],
-          headers: r.headers ?? {},
-        };
       }
       setItems((prev) =>
         prev.map((it) =>
           it.id === itemId
             ? {
                 ...it,
-                url: resolved.url,
-                streamType: resolved.type,
-                headers: resolved.headers,
+                ...playbackFields(resolved),
                 currentEpisodeIndex: episodeIndex,
               }
             : it
@@ -276,9 +264,7 @@ export function useFeed() {
           it.id === itemId
             ? {
                 ...it,
-                url: r.url,
-                streamType: (r.type ?? "auto") as MediaItem["streamType"],
-                headers: r.headers ?? {},
+                ...playbackFields(r),
               }
             : it
         )
@@ -308,22 +294,13 @@ export function useFeed() {
         const playUrl = typeof ep === "string" ? ep : ep.playUrl;
         const needResolve =
           typeof ep === "string" ? true : ep.needResolve !== false;
-        let resolved: {
-          url: string;
-          type: MediaItem["streamType"];
-          headers: Record<string, string>;
-        } = { url: playUrl, type: "auto", headers: {} };
+        let resolved: ScriptResolveResult = { url: playUrl };
         if (needResolve) {
-          const r = await callResolvePlayUrl(newScript, {
+          resolved = await callResolvePlayUrl(newScript, {
             playUrl,
             sourceId: playback.sourceId,
             episodeIndex: 0,
           });
-          resolved = {
-            url: r.url,
-            type: (r.type ?? "auto") as MediaItem["streamType"],
-            headers: r.headers ?? {},
-          };
         }
         // 替换 items[itemId] —— **保留原 id**，避免 React key 切换导致播放器整体重挂。
         // 注意我们改了 scriptKey / vodId / episodes 等：上下集 / 弹幕匹配会按新源走。
@@ -332,9 +309,7 @@ export function useFeed() {
             it.id === itemId
               ? {
                   ...it,
-                  url: resolved.url,
-                  streamType: resolved.type,
-                  headers: resolved.headers,
+                  ...playbackFields(resolved),
                   scriptKey: newScript.key,
                   vodId: newVodId,
                   sourceId: playback.sourceId,

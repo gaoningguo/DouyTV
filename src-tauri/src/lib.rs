@@ -1905,8 +1905,21 @@ fn proxy_fetch(
     Ok(FetchResult { status, headers, bytes })
 }
 
-/// dyproxy 的 HTTP/2 拉取(reqwest)—— 只给 mmcdn.com 系列 CDN 用,避开
-/// `w3: session_duplicated`(同 token 不同 ALPN 客户端会被拒)。
+// 自定义协议必须读完整段才响应。开放区间按播放器给的偏移分块，
+// 显式区间、后缀区间和多区间保持原样。不要把每次拖动都改成首段。
+fn stream_range(range: &str) -> String {
+    const CHUNK: u64 = 1024 * 1024;
+    let start = range
+        .strip_prefix("bytes=")
+        .and_then(|r| r.strip_suffix('-'))
+        .and_then(|s| s.parse::<u64>().ok());
+    match start {
+        Some(n) => format!("bytes={n}-{}", n.saturating_add(CHUNK - 1)),
+        None => range.to_owned(),
+    }
+}
+
+/// dyproxy 的 HTTP/2 拉取(reqwest)，供点播插件和需要连接复用的 CDN 使用。
 ///
 /// 参数 / 行为对齐 `proxy_fetch`,差异:
 /// - 用 reqwest 而非 ureq → ALPN 协商出 h2(若上游支持)
@@ -1919,6 +1932,7 @@ async fn proxy_fetch_h2(
     proxy: Option<&str>,
     timeout_secs: Option<u64>,
     send_origin: bool,
+    range: Option<&str>,
 ) -> Result<FetchResult, String> {
     let client = h2_client_for(proxy)?;
     let mut req = client.get(target);
@@ -1944,7 +1958,11 @@ async fn proxy_fetch_h2(
     }
     req = req.header("Accept", "*/*");
     req = req.header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7");
-    req = req.header("Accept-Encoding", "gzip, deflate, br, zstd");
+    if let Some(range) = range {
+        req = req.header("Range", range).header("Accept-Encoding", "identity");
+    } else {
+        req = req.header("Accept-Encoding", "gzip, deflate, br, zstd");
+    }
     // Chrome client hints —— mmcdn 的 bot detection 会拿这些做指纹判断,缺了就拒
     req = req.header(
         "sec-ch-ua",
@@ -2003,6 +2021,7 @@ fn build_proxy_url(
     filter_ads: bool,
     proxy: Option<&str>,
     bypass_proxy: bool,
+    http2: bool,
     cenc_key_hex: Option<&str>,
 ) -> String {
     let mut s = format!(
@@ -2023,6 +2042,9 @@ fn build_proxy_url(
     }
     if !filter_ads {
         s.push_str("&filter_ads=0");
+    }
+    if http2 {
+        s.push_str("&http2=1");
     }
     if bypass_proxy {
         s.push_str("&bypass_proxy=1");
@@ -2136,6 +2158,7 @@ fn rewrite_m3u8(
     filter_ads: bool,
     proxy: Option<&str>,
     bypass_proxy: bool,
+    http2: bool,
     cenc_key_hex: Option<&str>,
 ) -> String {
     let base = match Url::parse(base_url) {
@@ -2266,6 +2289,7 @@ fn rewrite_m3u8(
                         filter_ads,
                         proxy,
                         bypass_proxy,
+                        http2,
                         if sub_path == "segment" { cenc_key_hex } else { None },
                     );
                     let before = &trimmed[..start + 5];
@@ -2322,6 +2346,7 @@ fn rewrite_m3u8(
             filter_ads,
             proxy,
             bypass_proxy,
+            http2,
             if !is_m3u8 { cenc_key_hex } else { None },
         ));
         prev_stream_inf = false;
@@ -3288,7 +3313,9 @@ pub fn run() {
                 let host_rejects_origin = is_image_path
                     || target_host.ends_with(".twimg.com")
                     || target_host == "twimg.com";
-                let want_h2 = host_needs_chrome_fingerprint || host_needs_h2_pool;
+                // 仅显式选择 HTTP/2 的插件启用分段播放，并将选择传给 HLS 子资源。
+                let http2 = params.get("http2").is_some_and(|v| v == "1");
+                let want_h2 = http2 || host_needs_chrome_fingerprint || host_needs_h2_pool;
 
                 let fetch_result = if want_h2 {
                     if is_m3u8_path {
@@ -3315,6 +3342,7 @@ pub fn run() {
                                 proxy,
                                 timeout_override,
                                 !host_rejects_origin,
+                                None,
                             ));
                             if !host_skips_m3u8_cache {
                                 if let Ok(ref r) = result {
@@ -3354,6 +3382,11 @@ pub fn run() {
                         }
                     } else {
                         // segment / key / 其他子资源 —— 直接走 h2,不缓存。
+                        let range = if http2 && is_stream_path && request.method() == tauri::http::Method::GET {
+                            request.headers().get("range").and_then(|v| v.to_str().ok()).map(stream_range)
+                        } else {
+                            None
+                        };
                         tauri::async_runtime::block_on(proxy_fetch_h2(
                             target_url,
                             ua,
@@ -3361,6 +3394,7 @@ pub fn run() {
                             proxy,
                             timeout_override,
                             !host_rejects_origin,
+                            range.as_deref(),
                         ))
                     }
                 } else {
@@ -3441,6 +3475,7 @@ pub fn run() {
                         filter_ads,
                         proxy,
                         bypass_proxy,
+                        http2,
                         cenc_key_hex.as_deref(),
                     );
                     // a0s.net debug: 打印重写后给 hls.js 的内容
@@ -3490,6 +3525,9 @@ pub fn run() {
                     .header("Accept-Ranges", accept_ranges);
                 if let Some(cr) = content_range {
                     builder = builder.header("Content-Range", cr);
+                }
+                if http2 && is_stream_path && status == 206 {
+                    builder = builder.header("Content-Length", bytes.len());
                 }
                 // 封面/海报静态资源:让 WebView 缓存一天,滚动回来秒出,不再重打代理。
                 if is_image_path && status == 200 {

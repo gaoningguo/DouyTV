@@ -1,4 +1,5 @@
 import type { MediaItem } from "@/types/media";
+import type { ScriptResolveResult } from "@/source-script/types";
 import { getActiveProxyUrl } from "@/stores/proxy";
 
 export const isTauri =
@@ -73,6 +74,16 @@ function urlLooksLikeHls(url: string): boolean {
   return false;
 }
 
+/** 所有点播入口统一映射；换源时也要清掉上一条地址的传输选项。 */
+export function playbackFields(resolved: ScriptResolveResult) {
+  return {
+    url: resolved.url,
+    streamType: resolved.type ?? ("auto" as const),
+    headers: resolved.headers ?? {},
+    http2: resolved.http2 === true,
+  };
+}
+
 interface ProxyOpts {
   filterAds?: boolean;
   proxyUrl?: string;
@@ -87,6 +98,7 @@ function buildProxyUrl(
   params: {
     ua?: string;
     referer?: string;
+    http2?: boolean;
   } & ProxyOpts = {}
 ): string {
   try {
@@ -94,6 +106,7 @@ function buildProxyUrl(
     u.searchParams.set("url", upstream);
     if (params.ua) u.searchParams.set("ua", params.ua);
     if (params.referer) u.searchParams.set("referer", params.referer);
+    if (params.http2) u.searchParams.set("http2", "1");
     if (params.filterAds === false) u.searchParams.set("filter_ads", "0");
     if (params.cencDecrypt) u.searchParams.set("cenc_decrypt", "1");
     if (params.bypassSystemProxy) {
@@ -247,6 +260,7 @@ export function wrapWithProxy(
   return buildProxyUrl(endpoint, item.url, {
     ua,
     referer,
+    http2: item.http2,
     filterAds: opts.filterAds,
     proxyUrl: opts.proxyUrl,
     bypassSystemProxy: opts.bypassSystemProxy,

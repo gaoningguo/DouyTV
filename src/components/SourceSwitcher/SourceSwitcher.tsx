@@ -16,12 +16,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callDetail, callResolvePlayUrl, callSearch } from "@/source-script/runtime";
 import { scriptFetch } from "@/source-script/fetch";
-import { wrapWithProxy } from "@/lib/proxy";
+import { playbackFields, wrapWithProxy } from "@/lib/proxy";
 import { useProxyStore } from "@/stores/proxy";
 import { useScriptStore } from "@/stores/scripts";
 import type {
   ScriptDescriptor,
   ScriptPlayback,
+  ScriptResolveResult,
 } from "@/source-script/types";
 import type { MediaItem } from "@/types/media";
 import { IconClose, IconRetry } from "@/components/Icon";
@@ -91,27 +92,20 @@ async function testOne(args: SpeedTestArgs): Promise<number> {
   const playUrl = typeof ep === "string" ? ep : ep.playUrl;
   const needResolve = typeof ep === "string" ? true : ep.needResolve !== false;
 
-  let realUrl = playUrl;
-  let streamType: "auto" | "mp4" | "hls" | "dash" | "flv" = "auto";
-  let headers: Record<string, string> = {};
+  let resolved: ScriptResolveResult = { url: playUrl };
   if (needResolve) {
-    const r = await callResolvePlayUrl(script, {
+    resolved = await callResolvePlayUrl(script, {
       playUrl,
       sourceId: playback.sourceId,
       episodeIndex,
     });
-    realUrl = r.url;
-    streamType = (r.type ?? "auto") as typeof streamType;
-    headers = r.headers ?? {};
   }
 
   const tempItem: MediaItem = {
     id: "speedtest",
     kind: "video",
     title: "",
-    url: realUrl,
-    streamType,
-    headers,
+    ...playbackFields(resolved),
   };
   const proxiedUrl = wrapWithProxy(tempItem, {
     proxyUrl: proxyEnabled ? proxyUrl : undefined,

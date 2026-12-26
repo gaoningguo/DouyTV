@@ -70,6 +70,8 @@ export interface ScriptResolveResult {
   url: string;
   type?: "auto" | "mp4" | "hls" | "dash" | "flv";
   headers?: Record<string, string>;
+  /** 让 dyproxy 播放请求使用支持 HTTP/2 的客户端，与脚本自身的 fetch 选项独立。 */
+  http2?: boolean;
 }
 
 export interface ScriptFetchInit {

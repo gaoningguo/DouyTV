@@ -9,7 +9,8 @@
  * 切线路 / 切集 / 切视频（scriptKey|vodId 变）都会重新解析。
  */
 import { useEffect, useState } from "react";
-import type { ScriptDescriptor, ScriptDetailResult } from "@/source-script/types";
+import type { ScriptDescriptor, ScriptDetailResult, ScriptResolveResult } from "@/source-script/types";
+import { playbackFields } from "@/lib/proxy";
 import type { MediaItem } from "@/types/media";
 import { getResolved, peekResolved } from "@/lib/playbackPrefetch";
 
@@ -56,18 +57,12 @@ export function usePlayback({
     };
 
     // 组装 MediaItem —— 拿到解析结果后统一走这里。
-    const buildItem = (resolved: {
-      url: string;
-      type?: "auto" | "mp4" | "hls" | "dash" | "flv";
-      headers?: Record<string, string>;
-    }): MediaItem => ({
+    const buildItem = (resolved: ScriptResolveResult): MediaItem => ({
       id: `${scriptKey}:${vodId}`,
       kind: "video",
       title: detail?.title || vodId,
       poster: detail?.poster,
-      url: resolved.url,
-      streamType: resolved.type ?? "auto",
-      headers: resolved.headers ?? {},
+      ...playbackFields(resolved),
       sourceId: playback.sourceId,
       sourceName: playback.sourceName,
       episodes: playback.episodes,
