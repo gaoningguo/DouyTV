@@ -80,6 +80,7 @@ lofty = "0.21"
 sysproxy = "0.3"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+hmac = "0.12"
 grammers-client = "0.12"
 # The built-in sqlite-storage bundles libsql, which conflicts with SQLx's SQLite.
 grammers-session = { version = "0.12", default-features = false }

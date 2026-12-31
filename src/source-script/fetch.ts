@@ -493,10 +493,20 @@ export async function verifyHumanChallenge(
 
 /* ───────────────────────────────────────────────────────────────── */
 
+function isLoopbackHost(host: string | null | undefined): boolean {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+}
+
 function resolveEffectiveProxy(
+  url: string,
   init: ScriptFetchInit,
   poolProxyOverride?: string
 ): string | null {
+  if (isLoopbackHost(hostOf(url))) {
+    return null;
+  }
   if (init.proxyOverride === null) {
     return null;
   }
@@ -518,7 +528,7 @@ async function tauriFetchRaw(
   const finalUrl = appendQuery(url, init.query);
   const { bodyStr, headers } = buildBody(init);
   const method = init.method ?? (bodyStr !== null ? "POST" : "GET");
-  const proxyUrl = resolveEffectiveProxy(init, poolProxyOverride);
+  const proxyUrl = resolveEffectiveProxy(finalUrl, init, poolProxyOverride);
   const cmd =
     commandOverride ?? (init.http2 ? "script_http_h2" : "script_http");
 
@@ -530,7 +540,7 @@ async function tauriFetchRaw(
       body: bodyStr,
       timeout_ms: init.timeout ?? null,
       proxy_url: proxyUrl,
-      no_redirect: init.noRedirect === true,
+      no_redirect: init.noRedirect === true || init.redirect === "manual",
     },
   });
 }
@@ -548,7 +558,9 @@ async function finishTauriResponse(
   init: ScriptFetchInit,
   res: RustHttpResponse
 ): Promise<ScriptFetchResponse> {
-  const challengeKind = detectHumanChallenge(res, init);
+  const challengeKind = isLoopbackHost(hostOf(url))
+    ? null
+    : detectHumanChallenge(res, init);
   if (challengeKind) {
     const finalReqUrl = appendQuery(url, init.query);
     const { bodyStr, headers } = buildBody(init);
@@ -659,8 +671,9 @@ async function tauriFetch(
   init: ScriptFetchInit
 ): Promise<ScriptFetchResponse> {
   const host = hostOf(url);
-  // 已通过人机验证的站点不再参与代理池随机换 IP，确保后续请求出口 IP 与过盾时一致。
+  // 已通过人机验证的站点或本机回环服务不参与代理池随机换 IP。
   const usePool =
+    !isLoopbackHost(host) &&
     isPoolActive() &&
     init.proxyOverride === undefined &&
     !(host && verifiedHosts.has(host));

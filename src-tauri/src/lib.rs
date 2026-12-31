@@ -66,6 +66,26 @@ fn chrome_client_hints_for_ua(ua: &str) -> Option<(String, &'static str, &'stati
     Some((sec_ch_ua, mobile, platform))
 }
 
+fn is_loopback_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+fn proxy_for_url<'a>(raw_url: &str, proxy: Option<&'a str>) -> Option<&'a str> {
+    if is_loopback_url(raw_url) {
+        None
+    } else {
+        proxy
+    }
+}
+
 /// 按 proxy_url（包括空串 = 直连）缓存复用 ureq Agent。
 ///
 /// **为什么**：dyproxy 协议每条 HLS segment 都会重新调 proxy_fetch。
@@ -198,7 +218,10 @@ async fn script_http(app: tauri::AppHandle, req: HttpRequest) -> Result<HttpResp
 
     tauri::async_runtime::spawn_blocking(move || -> Result<HttpResponse, String> {
         let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
-        let agent = agent_for_opts(req.proxy_url.as_deref(), !req.no_redirect)?;
+        let agent = agent_for_opts(
+            proxy_for_url(&req.url, req.proxy_url.as_deref()),
+            !req.no_redirect,
+        )?;
 
         let caller_ua = header_value(&req.headers, "User-Agent");
         let effective_ua = waf_session::effective_ua_for_url(&req.url, caller_ua, DEFAULT_UA);
@@ -257,7 +280,10 @@ async fn script_http(app: tauri::AppHandle, req: HttpRequest) -> Result<HttpResp
 
 async fn script_http_h2_inner(req: HttpRequest) -> Result<HttpResponse, String> {
     let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
-    let client = h2_client_for_opts(req.proxy_url.as_deref(), !req.no_redirect)?;
+    let client = h2_client_for_opts(
+        proxy_for_url(&req.url, req.proxy_url.as_deref()),
+        !req.no_redirect,
+    )?;
 
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("bad method: {e}"))?;
@@ -352,7 +378,7 @@ pub struct HttpBytesResponse {
 async fn script_http_h2_bytes_inner(req: HttpRequest) -> Result<HttpBytesResponse, String> {
     use base64::Engine;
     let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
-    let client = h2_client_for(req.proxy_url.as_deref())?;
+    let client = h2_client_for(proxy_for_url(&req.url, req.proxy_url.as_deref()))?;
 
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("bad method: {e}"))?;
@@ -429,7 +455,7 @@ async fn script_http_bytes(req: HttpRequest) -> Result<HttpBytesResponse, String
     tauri::async_runtime::spawn_blocking(move || -> Result<HttpBytesResponse, String> {
         use base64::Engine;
         let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
-        let agent = agent_for(req.proxy_url.as_deref())?;
+        let agent = agent_for(proxy_for_url(&req.url, req.proxy_url.as_deref()))?;
 
         let caller_ua = header_value(&req.headers, "User-Agent");
         let effective_ua = waf_session::effective_ua_for_url(&req.url, caller_ua, DEFAULT_UA);
@@ -1999,12 +2025,19 @@ fn proxy_fetch(
     target: &str,
     ua: Option<&str>,
     referer: Option<&str>,
+    auth: Option<&str>,
     proxy: Option<&str>,
     timeout_secs: Option<u64>,
     send_origin: bool,
+    range: Option<&str>,
+    head: bool,
 ) -> Result<FetchResult, String> {
-    let agent = agent_for(proxy)?;
-    let mut req = agent.get(target);
+    let agent = agent_for(proxy_for_url(target, proxy))?;
+    let mut req = if head {
+        agent.head(target)
+    } else {
+        agent.get(target)
+    };
     if let Some(secs) = timeout_secs {
         req = req.timeout(Duration::from_secs(secs));
     }
@@ -2022,8 +2055,14 @@ fn proxy_fetch(
     } else {
         req = req.set("Referer", "https://movie.douban.com/");
     }
+    if let Some(a) = auth.filter(|s| !s.is_empty()) {
+        req = req.set("Authorization", a);
+    }
     req = req.set("Accept", "*/*");
     req = req.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+    if let Some(r) = range {
+        req = req.set("Range", r).set("Accept-Encoding", "identity");
+    }
     // 让上游分片走 HTTP keep-alive / 启用 gzip 协商(ureq 自动处理)
     req = req.set("Connection", "keep-alive");
     // 若会话罐命中了人机验证 Cookie（直播流/切片也可能在 CF 或雷池后），透传携带
@@ -2076,10 +2115,12 @@ fn proxy_fetch(
         }
     }
     let mut bytes = Vec::new();
-    let mut reader = resp.into_reader().take(PROXY_SEGMENT_MAX_BYTES);
-    reader
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("body read error: {e}"))?;
+    if !head {
+        let mut reader = resp.into_reader().take(PROXY_SEGMENT_MAX_BYTES);
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("body read error: {e}"))?;
+    }
     Ok(FetchResult { status, headers, bytes })
 }
 
@@ -2107,13 +2148,19 @@ async fn proxy_fetch_h2(
     target: &str,
     ua: Option<&str>,
     referer: Option<&str>,
+    auth: Option<&str>,
     proxy: Option<&str>,
     timeout_secs: Option<u64>,
     send_origin: bool,
     range: Option<&str>,
+    head: bool,
 ) -> Result<FetchResult, String> {
-    let client = h2_client_for(proxy)?;
-    let mut req = client.get(target);
+    let client = h2_client_for(proxy_for_url(target, proxy))?;
+    let mut req = if head {
+        client.head(target)
+    } else {
+        client.get(target)
+    };
     if let Some(secs) = timeout_secs {
         req = req.timeout(Duration::from_secs(secs));
     }
@@ -2121,6 +2168,9 @@ async fn proxy_fetch_h2(
     req = req.header("User-Agent", &effective_ua);
     let referer_val = referer.filter(|s| !s.is_empty()).unwrap_or("https://movie.douban.com/");
     req = req.header("Referer", referer_val);
+    if let Some(a) = auth.filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", a);
+    }
     // Origin 头:跨域 HLS/媒体请求浏览器会自动带,部分 CDN(chaturbate mmcdn 等)严格校验。
     // 但图片(<img>)浏览器【从不】发 Origin —— 有些 CDN(如 pin.porn 封面)反而拒带 Origin 的请求(403)。
     // 故 image 路径 send_origin=false,不注入。
@@ -2175,11 +2225,14 @@ async fn proxy_fetch_h2(
             headers.insert(k.as_str().to_lowercase(), vs.to_string());
         }
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("body read error: {e}"))?
-        .to_vec();
+    let bytes = if head {
+        Vec::new()
+    } else {
+        resp.bytes()
+            .await
+            .map_err(|e| format!("body read error: {e}"))?
+            .to_vec()
+    };
     Ok(FetchResult { status, headers, bytes })
 }
 
@@ -2266,7 +2319,7 @@ fn extract_and_fetch_cenc_key(
     eprintln!("[cenc_decrypt] fetching key from: {}", key_url.split('?').next().unwrap_or(&key_url));
 
     // 拉 key bytes(同步,在 spawn_blocking 内)
-    let key_bytes = match proxy_fetch(&key_url, ua, referer, proxy, None, true) {
+    let key_bytes = match proxy_fetch(&key_url, ua, referer, None, proxy, None, true, None, false) {
         Ok(r) if r.status == 200 && r.bytes.len() >= 16 => r.bytes,
         Ok(r) => {
             eprintln!("[cenc_decrypt] key fetch failed: status={} len={}", r.status, r.bytes.len());
@@ -4442,17 +4495,9 @@ pub fn run() {
             }
             // 启动本地流式 HTTP 代理（FLV / MPEG-TS 直播用）
             stream_proxy::start();
+            // 自动初始化本机 Telegram 索引 API 服务，等应用代理初始化后再恢复会话
+            telegram::auto_start(app.handle().clone());
             Ok(())
-        })
-        .register_asynchronous_uri_scheme_protocol("tgstream", |ctx, request, responder| {
-            let app = ctx.app_handle().clone();
-            let path = request.uri().path().trim_matches('/').to_string();
-            let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_string);
-            let method = request.method().clone();
-            tauri::async_runtime::spawn(async move {
-                let result = telegram::telegram_stream_response(&app, &path, range.as_deref(), method == tauri::http::Method::HEAD).await;
-                responder.respond(result);
-            });
         })
         .register_asynchronous_uri_scheme_protocol("dyproxy", |_ctx, request, responder| {
             // IPC 闭包立即返回；ureq 同步等待全部丢到 spawn_blocking。
@@ -4470,12 +4515,17 @@ pub fn run() {
                     tauri::http::Response::builder()
                         .status(status)
                         .header("Access-Control-Allow-Origin", "*")
-                        .header("Access-Control-Allow-Methods", "GET, OPTIONS")
+                        .header("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD")
                         .header("Access-Control-Allow-Headers", "*")
-                        .header("Access-Control-Expose-Headers", "Content-Length, Content-Range")
+                        .header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
                         .body(body)
                         .unwrap()
                 };
+
+                if request.method() == tauri::http::Method::OPTIONS {
+                    responder.respond(cors(204, Vec::new()));
+                    return;
+                }
 
                 let Some(target_url) = params.get("url") else {
                     responder.respond(cors(400, b"missing url param".to_vec()));
@@ -4483,14 +4533,18 @@ pub fn run() {
                 };
                 let ua = params.get("ua").map(String::as_str);
                 let referer = params.get("referer").map(String::as_str);
+                let auth = params.get("auth").map(String::as_str).filter(|s| !s.is_empty());
+                let is_head = request.method() == tauri::http::Method::HEAD;
+                let loopback_target = is_loopback_url(target_url);
                 let filter_ads = params
                     .get("filter_ads")
                     .map(|v| !(v == "0" || v == "false"))
                     .unwrap_or(true);
-                let bypass_proxy = params
-                    .get("bypass_proxy")
-                    .map(|v| v == "1" || v == "true")
-                    .unwrap_or(false);
+                let bypass_proxy = loopback_target
+                    || params
+                        .get("bypass_proxy")
+                        .map(|v| v == "1" || v == "true")
+                        .unwrap_or(false);
                 let proxy = if bypass_proxy {
                     None
                 } else {
@@ -4564,6 +4618,25 @@ pub fn run() {
                     || host_needs_h2_pool
                     || waf_session::is_verified_waf_host(target_url);
 
+                let use_chunked_range =
+                    is_stream_path && (http2 || auth.is_some() || loopback_target);
+                let stream_range_hdr = if use_chunked_range {
+                    let raw = request.headers().get("range").and_then(|v| v.to_str().ok());
+                    if is_head {
+                        raw.map(str::to_string)
+                    } else {
+                        match raw {
+                            Some(r) => Some(stream_range(r)),
+                            None if auth.is_some() || loopback_target => {
+                                Some(stream_range("bytes=0-"))
+                            }
+                            None => None,
+                        }
+                    }
+                } else {
+                    None
+                };
+
                 let fetch_result = if want_h2 {
                     if is_m3u8_path {
                         // per-URL 串行化 —— 防 stampede。第一个请求 fetch + 写 cache;
@@ -4586,10 +4659,12 @@ pub fn run() {
                                 target_url,
                                 ua,
                                 referer,
+                                auth,
                                 proxy,
                                 timeout_override,
                                 !host_rejects_origin,
                                 None,
+                                false,
                             ));
                             if !host_skips_m3u8_cache {
                                 if let Ok(ref r) = result {
@@ -4629,19 +4704,16 @@ pub fn run() {
                         }
                     } else {
                         // segment / key / 其他子资源 —— 直接走 h2,不缓存。
-                        let range = if http2 && is_stream_path && request.method() == tauri::http::Method::GET {
-                            request.headers().get("range").and_then(|v| v.to_str().ok()).map(stream_range)
-                        } else {
-                            None
-                        };
                         tauri::async_runtime::block_on(proxy_fetch_h2(
                             target_url,
                             ua,
                             referer,
+                            auth,
                             proxy,
                             timeout_override,
                             !host_rejects_origin,
-                            range.as_deref(),
+                            stream_range_hdr.as_deref(),
+                            is_head,
                         ))
                     }
                 } else {
@@ -4649,9 +4721,12 @@ pub fn run() {
                         target_url,
                         ua,
                         referer,
+                        auth,
                         proxy,
                         timeout_override,
                         !host_rejects_origin,
+                        stream_range_hdr.as_deref(),
+                        is_head,
                     )
                 };
 
@@ -4773,8 +4848,14 @@ pub fn run() {
                 if let Some(cr) = content_range {
                     builder = builder.header("Content-Range", cr);
                 }
-                if http2 && is_stream_path && status == 206 {
-                    builder = builder.header("Content-Length", bytes.len());
+                if use_chunked_range && (status == 206 || is_head) {
+                    if is_head {
+                        if let Some(cl) = resp.headers.get("content-length") {
+                            builder = builder.header("Content-Length", cl);
+                        }
+                    } else {
+                        builder = builder.header("Content-Length", bytes.len());
+                    }
                 }
                 // 封面/海报静态资源:让 WebView 缓存一天,滚动回来秒出,不再重打代理。
                 if is_image_path && status == 200 {
@@ -4823,14 +4904,16 @@ pub fn run() {
             mfc_diagnose,
             music_unblock::music_unblock,
             netease::netease_request,
+            telegram::telegram_apply_proxy,
+            telegram::telegram_get_status,
+            telegram::telegram_save_config,
+            telegram::telegram_regenerate_token,
             telegram::telegram_request_code,
             telegram::telegram_sign_in,
             telegram::telegram_check_password,
             telegram::telegram_logout,
-            telegram::telegram_index_channels,
-            telegram::telegram_search,
-            telegram::telegram_stream_url,
-            telegram::telegram_list_channels
+            telegram::telegram_list_channels,
+            telegram::telegram_sync_now
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

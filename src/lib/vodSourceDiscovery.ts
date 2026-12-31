@@ -67,9 +67,16 @@ export function isDuanjuTypeName(typeName: string): boolean {
   );
 }
 
+// Pairing and index changes do not change the installed script version.
+export function isTelegramIndex(script: ScriptDescriptor): boolean {
+  return script.key === "telegram-account" || script.name === "Telegram 我的频道" ||
+    Boolean(script.code?.includes("service_token") && script.code?.includes('"/channels"'));
+}
+
 export async function getSourceCategories(
   script: ScriptDescriptor
 ): Promise<ScriptSourceItem[]> {
+  if (isTelegramIndex(script)) return callGetSources(script);
   const cacheKey = `sources:${script.key}:${scriptSignature(script)}`;
   const stored = await readCache<ScriptSourceItem[]>("vod", cacheKey);
   if (stored) return stored;
@@ -136,7 +143,7 @@ export async function loadSourceCategoryVideos(
   page: number
 ): Promise<SourceVideoResult> {
   const cacheKey = `videos:${script.key}:${scriptSignature(script)}:${categoryId || "default"}:${page}`;
-  const stored = await readCache<SourceVideoResult>("vod", cacheKey);
+  const stored = isTelegramIndex(script) ? null : await readCache<SourceVideoResult>("vod", cacheKey);
   if (stored) return stored;
 
   const result = await callRecommend(script, {
@@ -147,28 +154,30 @@ export async function loadSourceCategoryVideos(
     ...result,
     rows: toRows(script, result),
   };
-  void writeCache("vod", cacheKey, value, SOURCE_CACHE_TTL_MS);
+  if (!isTelegramIndex(script)) void writeCache("vod", cacheKey, value, SOURCE_CACHE_TTL_MS);
   return value;
 }
 
 export async function searchSourceVideos(
   script: ScriptDescriptor,
   keyword: string,
-  page: number
+  page: number,
+  sourceId?: string
 ): Promise<SourceVideoResult> {
-  const cacheKey = `search:${script.key}:${scriptSignature(script)}:${keyword.trim()}:${page}`;
-  const stored = await readCache<SourceVideoResult>("vod", cacheKey);
+  const cacheKey = `search:${script.key}:${scriptSignature(script)}:${sourceId ?? ""}:${keyword.trim()}:${page}`;
+  const stored = isTelegramIndex(script) ? null : await readCache<SourceVideoResult>("vod", cacheKey);
   if (stored) return stored;
 
   const result = await callSearch(script, {
     keyword: keyword.trim(),
+    sourceId,
     page,
   });
   const value = {
     ...result,
     rows: toRows(script, result),
   };
-  void writeCache("vod", cacheKey, value, SOURCE_CACHE_TTL_MS);
+  if (!isTelegramIndex(script)) void writeCache("vod", cacheKey, value, SOURCE_CACHE_TTL_MS);
   return value;
 }
 

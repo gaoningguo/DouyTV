@@ -1,4 +1,5 @@
 import { appStorage } from "@/lib/appStorage";
+import { clearHot } from "@/lib/hotCache";
 /**
  * 视频管理 —— 三 Tab 内联布局
  *   ┌─ 视频源 ─┬─ 订阅 ─┬─ 本地视频 ─┐
@@ -27,7 +28,7 @@ type Dialog = "add-cms" | "add-script" | "import-json" | "add-sub" | undefined;
 const TAB_KEY = "douytv:video-hub-tab";
 
 function readTab(): Tab {
-  try { const v = appStorage.getItem(TAB_KEY); if (v === "config-sub" || v === "local") return v; } catch {}
+  try { const v = appStorage.getItem(TAB_KEY); if (v === "config-sub" || v === "local" || v === "telegram") return v; } catch {}
   return "scripts";
 }
 
@@ -110,19 +111,36 @@ function ScriptsTab() {
     install({ key: cmsKey.trim(), name: cmsName.trim(), type: "cms", api: cmsApi.trim(), ua: cmsUa.trim() || undefined, referer: cmsReferer.trim() || undefined, enabled: true });
     setCmsKey(""); setCmsName(""); setCmsApi(""); setCmsUa(""); setCmsReferer(""); setDialog(undefined);
   };
-  const resetScriptForm = () => { setScriptKey(""); setScriptName(""); setScriptCode(""); setScriptEditKey(undefined); };
+  const resetScriptForm = () => {
+    setScriptKey("");
+    setScriptName("");
+    setScriptCode("");
+    setScriptEditKey(undefined);
+  };
   const handleAddScript = () => {
     if (!scriptKey.trim() || !scriptName.trim() || !scriptCode.trim()) return;
     // 编辑现有源时 install 用同 key 覆盖（保留原启用态）；新增时默认启用。
     const existing = scriptEditKey ? scripts.find((s) => s.key === scriptEditKey) : undefined;
-    install({ key: scriptKey.trim(), name: scriptName.trim(), type: "script", code: scriptCode, enabled: existing ? existing.enabled : true });
-    resetScriptForm(); setDialog(undefined);
+    install({
+      key: scriptKey.trim(),
+      name: scriptName.trim(),
+      type: "script",
+      code: scriptCode,
+      config: existing?.config,
+      enabled: existing ? existing.enabled : true,
+    });
+    void clearHot();
+    resetScriptForm();
+    setDialog(undefined);
   };
   // 打开编辑：把现有脚本源填入表单，key 锁定不可改。
   const openScriptEdit = (key: string) => {
     const s = scripts.find((x) => x.key === key);
-    if (!s || s.type !== "script") return;
-    setScriptKey(s.key); setScriptName(s.name); setScriptCode(s.code || ""); setScriptEditKey(s.key);
+    if (!s || s.type === "cms") return;
+    setScriptKey(s.key);
+    setScriptName(s.name);
+    setScriptCode(s.code || "");
+    setScriptEditKey(s.key);
     setDialog("add-script");
   };
   // 从 .js/.txt 文件读入脚本。
@@ -236,6 +254,7 @@ function ScriptsTab() {
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <p className="font-display font-semibold text-[11px] text-cream truncate">{s.name}</p>
                     <span className="font-mono text-[8px] px-1 py-0.5 rounded" style={type === "cms" ? { background: "var(--vhs-soft)", color: "var(--vhs)" } : { background: "var(--phosphor-soft)", color: "var(--phosphor)" }}>{type === "cms" ? "CMS" : "SCRIPT"}</span>
+                    {s.config && Object.keys(s.config).length > 0 && <span className="font-mono text-[8px] px-1 py-0.5 rounded" style={{ background: "var(--ember-soft)", color: "var(--ember)" }}>CFG</span>}
                     {isBuiltin && <span className="font-mono text-[8px] px-1 py-0.5 rounded" style={{ background: "var(--ink-3)", color: "var(--cream-faint)" }}>内置</span>}
                   </div>
                   <p className="font-mono text-[8px] text-cream-faint truncate mt-0.5">{s.key}{type === "cms" && s.api ? ` · ${s.api}` : ""}</p>
@@ -286,7 +305,7 @@ function ScriptsTab() {
             </label>
           </div>
           <textarea value={scriptCode} onChange={(e) => setScriptCode(e.target.value)} placeholder="return { meta:{...}, async search(ctx,{keyword,page}){...} }" className="w-full h-40 p-2.5 rounded text-[11px] font-mono outline-none text-cream placeholder:text-cream-faint resize-none mb-2" style={{ background: "var(--ink-3)", border: "1px solid var(--cream-line)" }} />
-          <DialogActions onCancel={() => setDialog(undefined)} onConfirm={handleAddScript} disabled={!scriptKey.trim() || !scriptName.trim() || !scriptCode.trim()} confirmLabel={scriptEditKey ? "保存" : "确定"} />
+          <DialogActions onCancel={() => { resetScriptForm(); setDialog(undefined); }} onConfirm={handleAddScript} disabled={!scriptKey.trim() || !scriptName.trim() || !scriptCode.trim()} confirmLabel={scriptEditKey ? "保存" : "确定"} />
         </DialogSheet>
       )}
       {dialog === "import-json" && (

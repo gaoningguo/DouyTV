@@ -91,6 +91,15 @@ interface ProxyOpts {
   cencDecrypt?: boolean;
 }
 
+function isLoopbackUrl(raw: string): boolean {
+  try {
+    const h = new URL(raw).hostname.toLowerCase();
+    return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 /** 通用代理 URL 构造 — 用原生 URL API，杜绝拼接转义错误。 */
 function buildProxyUrl(
   endpoint: "m3u8" | "stream" | "segment" | "key" | "image",
@@ -98,18 +107,21 @@ function buildProxyUrl(
   params: {
     ua?: string;
     referer?: string;
+    auth?: string;
     http2?: boolean;
   } & ProxyOpts = {}
 ): string {
   try {
+    const loopback = isLoopbackUrl(upstream);
     const u = new URL(`${PROXY_ORIGIN}/proxy/${endpoint}`);
     u.searchParams.set("url", upstream);
     if (params.ua) u.searchParams.set("ua", params.ua);
     if (params.referer) u.searchParams.set("referer", params.referer);
+    if (params.auth) u.searchParams.set("auth", params.auth);
     if (params.http2) u.searchParams.set("http2", "1");
     if (params.filterAds === false) u.searchParams.set("filter_ads", "0");
     if (params.cencDecrypt) u.searchParams.set("cenc_decrypt", "1");
-    if (params.bypassSystemProxy) {
+    if (loopback || params.bypassSystemProxy) {
       u.searchParams.set("bypass_proxy", "1");
     } else if (params.proxyUrl) {
       u.searchParams.set("proxy", params.proxyUrl);
@@ -136,6 +148,10 @@ export function wrapWithProxy(
   opts: ProxyOpts = {}
 ): string {
   if (!isTauri || !item.url) return item.url || "";
+  // Native byte ranges: dyproxy buffers each 1 MiB response before returning it.
+  if (/^http:\/\/127\.0\.0\.1:\d+\/stream\/\d+:\d+\?ticket=\d+\.[A-Za-z0-9_-]+$/.test(item.url)) {
+    return item.url;
+  }
 
   // Agora WebRTC SFU(ManyVids 系)—— SDK 自己管 WebSocket / WebRTC 网络栈,
   // dyproxy / stream proxy 都不掺和。url 是 sentinel "agora-rtc://{channelId}",
@@ -143,6 +159,7 @@ export function wrapWithProxy(
   if (item.streamType === "agora-rtc") return item.url;
 
   const ua = getHeader(item.headers, "User-Agent");
+  const auth = getHeader(item.headers, "Authorization");
   // 防盗链：源脚本未指定 Referer 时回落到 https://movie.douban.com/。
   // 与 MoonTV 的 video-proxy / image-proxy 默认 Referer 一致，绕过 Douban
   // 关联站的防盗链 (它们普遍只校验 Referer host 在 douban 列表里)。
@@ -260,6 +277,7 @@ export function wrapWithProxy(
   return buildProxyUrl(endpoint, item.url, {
     ua,
     referer,
+    auth: auth || undefined,
     http2: item.http2,
     filterAds: opts.filterAds,
     proxyUrl: opts.proxyUrl,
@@ -295,6 +313,9 @@ export function wrapImage(
 ): string | undefined {
   if (!imgUrl) return imgUrl;
   if (!isTauri) return imgUrl;
+  if (/^http:\/\/127\.0\.0\.1:\d+\/thumb\/\d+:\d+\?ticket=\d+\.[A-Za-z0-9_-]+$/.test(imgUrl)) {
+    return imgUrl;
+  }
   // 递归拆包:不管传进来包了几层 dyproxy(含历史遗留的双层数据),都剥到最内层真实 URL,
   // 再干净地重包一层。杜绝二次包装 → Rust 拿到的 url 一定是真实上游。
   // 场景:search 返回的 cover 已包装,存进书架 / 作为 ?cover= 传参 → getMangaDetail 回退用它

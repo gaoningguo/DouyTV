@@ -1074,6 +1074,7 @@ dependencies = [
  "futures-util",
  "grammers-client",
  "grammers-session",
+ "hmac 0.12.1",
  "http-body-util",
  "hyper",
  "hyper-util",

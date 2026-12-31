@@ -98,8 +98,10 @@ export interface ScriptFetchInit {
   challengeUrl?: string;
   /** 跳过自动人机验证弹窗（用于静默探测请求）。 */
   skipChallenge?: boolean;
-  /** 不自动跟随 301/302/303/307/308 重定向，直接返回 3xx 状态码与 Location 响应头（适用于取直链跳转接口）。 */
+    /** 不自动跟随 301/302/303/307/308 重定向，直接返回 3xx 状态码与 Location 响应头（适用于取直链跳转接口）。 */
   noRedirect?: boolean;
+  /** 标准 fetch 风格重定向策略：`"manual"` 等价于 `noRedirect: true`（对齐 videos/AGENTS.md 与 telegram-account.js）。 */
+  redirect?: "follow" | "manual";
 }
 
 export interface ScriptVerifyOptions {

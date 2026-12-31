@@ -13,6 +13,7 @@ import { create } from "zustand";
 import { useScriptStore } from "@/stores/scripts";
 import {
   getSourceCategories,
+  isTelegramIndex,
   loadSourceCategoryVideos,
   searchSourceVideos,
 } from "@/lib/vodSourceDiscovery";
@@ -85,7 +86,7 @@ export const useVodBrowseStore = create<VodBrowseStore>((set, get) => {
       const list = await getSourceCategories(desc);
       // 拉分类是异步的，期间用户可能已切到别的源 —— 丢弃过期结果。
       if (get().scriptKey !== scriptKey) return;
-      const first = list[0]?.id || "";
+      const first = list.find((s) => s.id === get().sourceId)?.id || list[0]?.id || "";
       set({
         subSources: list,
         sourceId: first,
@@ -98,7 +99,7 @@ export const useVodBrowseStore = create<VodBrowseStore>((set, get) => {
     } catch (e) {
       if (get().scriptKey !== scriptKey) return;
       console.warn("[vodBrowse] getSources failed", e);
-      set({ subSources: [] });
+      set({ subSources: [], results: [], error: (e as Error)?.message ?? String(e) });
     } finally {
       if (get().scriptKey === scriptKey) set({ subLoading: false });
     }
@@ -129,7 +130,11 @@ export const useVodBrowseStore = create<VodBrowseStore>((set, get) => {
         writeStored(BROWSE_SCRIPT_KEY, key);
       }
       // 没有子分类（首次进入 / 换源后未拉）时补拉。
-      if (get().subSources.length === 0) void loadCategories(key);
+      const selected = enabled.find((s) => s.key === key);
+      if (get().subSources.length === 0 ||
+          (selected && isTelegramIndex(selected) && get().mode === "browse")) {
+        void loadCategories(key);
+      }
     },
 
     pickScript: (key) => {
@@ -205,7 +210,7 @@ export const useVodBrowseStore = create<VodBrowseStore>((set, get) => {
       try {
         const r =
           useMode === "search"
-            ? await searchSourceVideos(desc, useKeyword.trim(), page)
+            ? await searchSourceVideos(desc, useKeyword.trim(), page, isTelegramIndex(desc) ? sourceId : undefined)
             : await loadSourceCategoryVideos(desc, sourceId, page);
         // 期间用户可能已切源/切模式 —— 丢弃过期结果。
         const now = get();

@@ -11,6 +11,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useScriptStore } from "@/stores/scripts";
 import { useVodBrowseStore } from "@/stores/vodBrowse";
 import type { ScriptSourceItem } from "@/source-script/types";
+import { isTelegramIndex } from "@/lib/vodSourceDiscovery";
 import { wrapImage } from "@/lib/proxy";
 import {
   IconAntenna,
@@ -62,6 +63,8 @@ export default function SourceBrowse() {
     {}
   );
   const groupKeys = Object.keys(subSourceGroups);
+  const telegram = enabledScripts.some((s) => s.key === scriptKey && isTelegramIndex(s));
+  const channel = telegram && sourceId !== "all" ? subSources.find((s) => s.id === sourceId)?.name : undefined;
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-ink text-cream animate-fade-in">
@@ -132,7 +135,7 @@ export default function SourceBrowse() {
                     <input
                       value={searchInput}
                       onChange={(e) => setSearchInput(e.target.value)}
-                      placeholder="搜索当前视频源..."
+                      placeholder={channel ? "搜索频道：" + channel : "搜索当前视频源..."}
                       className="flex-1 min-w-0 bg-transparent text-sm outline-none text-cream placeholder:text-cream-faint"
                     />
                   </div>
@@ -200,6 +203,11 @@ export default function SourceBrowse() {
               {scriptKey && (mode === "search" || sourceId) && (
                 <p className="font-mono text-[10px] tracking-wider text-cream-faint pt-1">
                   {loading && results.length === 0 ? "加载中" : `${results.length} 项`}
+                  {telegram && mode === "browse" && !subLoading && (
+                    <button type="button" className="ml-3 text-xs text-ember" onClick={() => pickScript(scriptKey)}>
+                      刷新频道
+                    </button>
+                  )}
                 </p>
               )}
             </>

@@ -130,3 +130,25 @@ export function getActiveProxyUrl(): string | undefined {
   const url = s.systemProxyUrl.trim();
   return url || undefined;
 }
+
+// Sync once after hydration (including explicit direct mode), then on changes.
+if (isTauri() && !isMobile()) {
+  let last: string | null | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+  useProxyStore.subscribe((state) => {
+    if (!state.hydrated) return;
+    const proxy = getActiveProxyUrl() ?? null;
+    if (proxy === last) return;
+    const delay = last === undefined ? 0 : 400;
+    last = proxy;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("telegram_apply_proxy", { proxy });
+      } catch (err) {
+        console.warn("[telegram] 应用网络设置失败", err);
+      }
+    }, delay);
+  });
+}
