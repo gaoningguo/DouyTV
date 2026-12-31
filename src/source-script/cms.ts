@@ -145,7 +145,12 @@ export function makeCmsScriptModule(desc: ScriptDescriptor): ScriptModule {
     const sp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => sp.set(k, String(v)));
     const url = `${apiBase}${apiBase.includes("?") ? "&" : "?"}${sp.toString()}`;
-    const res = await scriptFetch(url, { method: "GET", headers, timeout: 15_000 });
+    const res = await scriptFetch(url, {
+      method: "GET",
+      headers,
+      timeout: 15_000,
+      expectJson: true,
+    });
     if (!res.ok) throw new Error(`CMS ${desc.key} HTTP ${res.status}`);
     const json = await res.json<CmsResponse>();
     return json;

@@ -11,6 +11,7 @@ import type { NetLivePlugin } from "../plugin";
 import { definePlugin, deriveCapabilities } from "../plugin";
 import { hlsStream, flvStream, dashStream, mp4Stream, chunkedMp4Stream, sampleAesMp4Stream, agoraStream, parseMasterPlaylist } from "../protocols";
 import { createPlatformFetch } from "../scriptFetch";
+import { verifyHumanChallenge } from "@/source-script/fetch";
 import { resolveProxyForPlatform } from "@/stores/netliveProxy";
 import type {
   NetLiveScriptModule,
@@ -24,6 +25,8 @@ const PROXY_AWARE_COMMANDS = new Set([
   "fc2_diagnose",
   "mfc_list_online",
   "mfc_diagnose",
+  "open_human_challenge",
+  "open_cf_challenge",
 ]);
 
 function dedupeRooms(list: unknown, platformId: string): NetLiveRoom[] {
@@ -84,7 +87,9 @@ const ALLOWED_COMMANDS = new Set([
   "mfc_list_online",
   "mfc_diagnose",
   "get_stream_proxy_port",
+  "open_human_challenge",
   "open_cf_challenge",
+  "clear_waf_session",
   "set_mouflon_keys",
   "get_mouflon_keys",
 ]);
@@ -102,6 +107,17 @@ function buildContext(platformId: string): NetLiveScriptContext {
         text: () => res.text(),
         json: <T>() => res.json<T>(),
       };
+    },
+    verifyChallenge: (url, opts) => {
+      const { proxyUrl, bypass } = resolveProxyForPlatform(
+        platformId as NetLivePlatformId
+      );
+      const proxyOverride: string | null = bypass ? null : (proxyUrl ?? null);
+      return verifyHumanChallenge(url, {
+        ua: opts?.ua,
+        force: opts?.force,
+        proxyOverride,
+      });
     },
     invoke: async <T>(cmd: string, args?: Record<string, unknown>) => {
       if (!ALLOWED_COMMANDS.has(cmd)) {

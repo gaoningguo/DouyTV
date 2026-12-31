@@ -92,6 +92,20 @@ export interface ScriptFetchInit {
    * 用于 NetLive 平台级 per-platform 代理覆盖,见 lib/netlive/scriptFetch.ts。
    */
   proxyOverride?: string | null;
+  /** 调用方期望返回 JSON（如 getJson / CMS API）；若收到 HTML 验证页（即使 HTTP 200）也触发人机验证。 */
+  expectJson?: boolean;
+  /** 自定义触发人机验证时在弹窗打开的 URL（默认 GET 打开当前请求 URL，非 GET 打开 Referer 或站点根路径）。 */
+  challengeUrl?: string;
+  /** 跳过自动人机验证弹窗（用于静默探测请求）。 */
+  skipChallenge?: boolean;
+  /** 不自动跟随 301/302/303/307/308 重定向，直接返回 3xx 状态码与 Location 响应头（适用于取直链跳转接口）。 */
+  noRedirect?: boolean;
+}
+
+export interface ScriptVerifyOptions {
+  ua?: string;
+  proxyOverride?: string | null;
+  force?: boolean;
 }
 
 export interface ScriptFetchResponse {
@@ -153,6 +167,11 @@ export type ScriptCheerioAPI = unknown;
 export interface ScriptContext {
   fetch: (url: string, init?: ScriptFetchInit) => Promise<ScriptFetchResponse>;
   request: ScriptRequestAPI;
+  /** 主动拉起网页人机验证窗口（适用于自定义业务验证码场景），验证成果自动存入会话罐供后续请求携带。 */
+  verifyChallenge: (
+    url: string,
+    opts?: ScriptVerifyOptions
+  ) => Promise<boolean>;
   html: { load: (html: string) => ScriptCheerioAPI };
   cache: ScriptCache;
   log: ScriptLog;

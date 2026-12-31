@@ -339,10 +339,15 @@ async fn handle(req: Request<Incoming>) -> Result<Response<BoxedBody>, Infallibl
         }
         let agent = agent_builder.build();
         let mut req = agent.get(&target_url_for_thread);
-        if let Some(u) = ua_for_thread.as_deref() {
-            if !u.is_empty() {
-                req = req.set("User-Agent", u);
-            }
+        let effective_ua = crate::waf_session::effective_ua_for_url(
+            &target_url_for_thread,
+            ua_for_thread.as_deref(),
+            crate::DEFAULT_UA,
+        );
+        req = req.set("User-Agent", &effective_ua);
+        if let Some(cookie) = crate::waf_session::get_cookie_header_for_url(&target_url_for_thread)
+        {
+            req = req.set("Cookie", &cookie);
         }
         if let Some(r) = referer_for_thread.as_deref() {
             if !r.is_empty() {

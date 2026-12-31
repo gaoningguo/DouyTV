@@ -1,4 +1,4 @@
-import { scriptFetch } from "./fetch";
+import { scriptFetch, verifyHumanChallenge } from "./fetch";
 import { loadHtml } from "./html";
 import { createCache } from "./cache";
 import { createLog } from "./log";
@@ -18,7 +18,11 @@ export function createContext(opts: CreateContextOpts): ScriptContext {
     request: {
       get: (url, init) => scriptFetch(url, { ...init, method: "GET" }),
       getJson: async <T = unknown>(url: string, init?: ScriptFetchInit) => {
-        const res = await scriptFetch(url, { ...init, method: "GET" });
+        const res = await scriptFetch(url, {
+          ...init,
+          method: "GET",
+          expectJson: init?.expectJson ?? true,
+        });
         return res.json<T>();
       },
       getHtml: async (url, init) => {
@@ -27,6 +31,7 @@ export function createContext(opts: CreateContextOpts): ScriptContext {
       },
       post: (url, init) => scriptFetch(url, { ...init, method: "POST" }),
     },
+    verifyChallenge: (url, verifyOpts) => verifyHumanChallenge(url, verifyOpts),
     html: { load: loadHtml },
     cache: createCache(opts.scriptKey),
     log: createLog(opts.scriptKey),

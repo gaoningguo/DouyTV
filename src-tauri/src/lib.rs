@@ -11,7 +11,7 @@ use tauri_plugin_sql::{Migration, MigrationKind};
 use url::Url;
 
 mod amateurtv_ws;
-mod cf_cookies;
+mod waf_session;
 mod fc2_ws;
 mod database;
 mod blob_cache;
@@ -25,24 +25,45 @@ mod stream_proxy;
 mod telegram;
 mod ts_mp4;
 
-/// 把 cookie jar 里命中的 cookie 合并进请求头。
-/// 如果调用方已有 `Cookie` 头,jar 命中的 cookie 追加到末尾(`; ` 分隔),不覆盖。
-/// 返回最终要发送的 Cookie 头值(None 表示不需要设置)。
+/// 把会话罐里命中的验证 Cookie 按字段名合并进请求头（新验证的同名字段覆盖旧值）。
 fn merge_cookie_header(
     target_url: &str,
     headers: &HashMap<String, String>,
 ) -> Option<String> {
-    let jar_part = cf_cookies::get_cookie_header_for_url(target_url);
-    let existing = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
-        .map(|(_, v)| v.clone());
-    match (existing, jar_part) {
-        (Some(e), Some(j)) => Some(format!("{}; {}", e.trim_end_matches(';').trim(), j)),
-        (Some(e), None) => Some(e),
-        (None, Some(j)) => Some(j),
-        (None, None) => None,
+    waf_session::merge_cookie_header(target_url, headers)
+}
+
+/// 根据实际发送的 User-Agent 动态生成匹配的 Chromium Client Hints，避免 UA 与 sec-ch-ua 版本冲突。
+fn chrome_client_hints_for_ua(ua: &str) -> Option<(String, &'static str, &'static str)> {
+    let idx = ua.find("Chrome/")?;
+    let after = &ua[idx + "Chrome/".len()..];
+    let major: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if major.is_empty() {
+        return None;
     }
+    let sec_ch_ua = if let Some(edg_idx) = ua.find("Edg/") {
+        let edg_after = &ua[edg_idx + "Edg/".len()..];
+        let edg_major: String = edg_after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let em = if edg_major.is_empty() { &major } else { &edg_major };
+        format!(
+            "\"Chromium\";v=\"{major}\", \"Microsoft Edge\";v=\"{em}\", \"Not-A.Brand\";v=\"99\""
+        )
+    } else {
+        format!(
+            "\"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\", \"Not-A.Brand\";v=\"99\""
+        )
+    };
+    let mobile = if ua.contains("Mobile") { "?1" } else { "?0" };
+    let platform = if ua.contains("Android") {
+        "\"Android\""
+    } else if ua.contains("Macintosh") || ua.contains("Mac OS X") {
+        "\"macOS\""
+    } else if ua.contains("Linux") {
+        "\"Linux\""
+    } else {
+        "\"Windows\""
+    };
+    Some((sec_ch_ua, mobile, platform))
 }
 
 /// 按 proxy_url（包括空串 = 直连）缓存复用 ureq Agent。
@@ -55,10 +76,15 @@ fn merge_cookie_header(
 /// 复用同一 Agent 后，ureq 内部维护 keep-alive 连接池（默认 100 idle / 1 per host），
 /// 后续 segment 在同一 TCP 连接上拿，握手成本一次性。
 fn agent_for(proxy: Option<&str>) -> Result<Arc<ureq::Agent>, String> {
-    static POOL: OnceLock<RwLock<HashMap<String, Arc<ureq::Agent>>>> = OnceLock::new();
+    agent_for_opts(proxy, true)
+}
+
+fn agent_for_opts(proxy: Option<&str>, follow_redirects: bool) -> Result<Arc<ureq::Agent>, String> {
+    static POOL: OnceLock<RwLock<HashMap<(String, bool), Arc<ureq::Agent>>>> = OnceLock::new();
     let pool = POOL.get_or_init(|| RwLock::new(HashMap::new()));
 
-    let key = proxy.unwrap_or("").trim().to_string();
+    let proxy_str = proxy.unwrap_or("").trim().to_string();
+    let key = (proxy_str.clone(), follow_redirects);
 
     if let Ok(read) = pool.read() {
         if let Some(a) = read.get(&key) {
@@ -68,9 +94,9 @@ fn agent_for(proxy: Option<&str>) -> Result<Arc<ureq::Agent>, String> {
 
     let mut builder = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(30))
-        .redirects(10);
-    if !key.is_empty() {
-        match ureq::Proxy::new(&key) {
+        .redirects(if follow_redirects { 10 } else { 0 });
+    if !proxy_str.is_empty() {
+        match ureq::Proxy::new(&proxy_str) {
             Ok(p) => builder = builder.proxy(p),
             Err(e) => return Err(format!("invalid proxy: {e}")),
         }
@@ -91,10 +117,18 @@ fn agent_for(proxy: Option<&str>) -> Result<Arc<ureq::Agent>, String> {
 /// 所以 dyproxy 对 `mmcdn.com` 域的 m3u8 请求切到 reqwest h2(参 `proxy_fetch_h2`),
 /// 其他主机(普通 vod 站、douyu/huya FLV 等)继续走 ureq 保留 keep-alive 性能。
 pub(crate) fn h2_client_for(proxy: Option<&str>) -> Result<reqwest::Client, String> {
-    static POOL: OnceLock<RwLock<HashMap<String, reqwest::Client>>> = OnceLock::new();
+    h2_client_for_opts(proxy, true)
+}
+
+pub(crate) fn h2_client_for_opts(
+    proxy: Option<&str>,
+    follow_redirects: bool,
+) -> Result<reqwest::Client, String> {
+    static POOL: OnceLock<RwLock<HashMap<(String, bool), reqwest::Client>>> = OnceLock::new();
     let pool = POOL.get_or_init(|| RwLock::new(HashMap::new()));
 
-    let key = proxy.unwrap_or("").trim().to_string();
+    let proxy_str = proxy.unwrap_or("").trim().to_string();
+    let key = (proxy_str.clone(), follow_redirects);
 
     if let Ok(read) = pool.read() {
         if let Some(c) = read.get(&key) {
@@ -102,12 +136,17 @@ pub(crate) fn h2_client_for(proxy: Option<&str>) -> Result<reqwest::Client, Stri
         }
     }
 
+    let policy = if follow_redirects {
+        reqwest::redirect::Policy::limited(10)
+    } else {
+        reqwest::redirect::Policy::none()
+    };
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(10));
-    if !key.is_empty() {
+        .redirect(policy);
+    if !proxy_str.is_empty() {
         builder = builder
-            .proxy(reqwest::Proxy::all(&key).map_err(|e| format!("invalid proxy: {e}"))?);
+            .proxy(reqwest::Proxy::all(&proxy_str).map_err(|e| format!("invalid proxy: {e}"))?);
     }
     let client = builder.build().map_err(|e| format!("h2 client: {e}"))?;
     if let Ok(mut write) = pool.write() {
@@ -128,6 +167,9 @@ pub struct HttpRequest {
     /// 可选系统代理 URL，如 "http://127.0.0.1:7890" 或 "socks5://127.0.0.1:1080"。
     /// None 或空字符串走直连。
     pub proxy_url: Option<String>,
+    /// 为 true 时不自动跟随 3xx 跳转，直接返回 301/302 状态码与 Location 响应头。
+    #[serde(default)]
+    pub no_redirect: bool,
 }
 
 fn default_method() -> String {
@@ -143,29 +185,51 @@ pub struct HttpResponse {
 }
 
 /// 源脚本通过 invoke 调用的 HTTP — 绕 webview CORS。
+/// 若目标站点绑定浏览器 TLS/JA4 指纹（如 WEDOS.protection），自动走已过盾的隐藏同源 WebView；
+/// 若普通 WAF 已验证站点则切到 HTTP/2 浏览器请求栈并锁定验证 UA + Cookie。
 #[tauri::command]
-async fn script_http(req: HttpRequest) -> Result<HttpResponse, String> {
+async fn script_http(app: tauri::AppHandle, req: HttpRequest) -> Result<HttpResponse, String> {
+    if waf_session::requires_webview_transport(&req.url) {
+        return exec_webview_http(&app, req).await;
+    }
+    if waf_session::is_verified_waf_host(&req.url) {
+        return script_http_h2_inner(req).await;
+    }
+
     tauri::async_runtime::spawn_blocking(move || -> Result<HttpResponse, String> {
         let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
-        let agent = agent_for(req.proxy_url.as_deref())?;
+        let agent = agent_for_opts(req.proxy_url.as_deref(), !req.no_redirect)?;
+
+        let caller_ua = header_value(&req.headers, "User-Agent");
+        let effective_ua = waf_session::effective_ua_for_url(&req.url, caller_ua, DEFAULT_UA);
+        let merged_cookie = merge_cookie_header(&req.url, &req.headers);
 
         let mut request = agent.request(&req.method, &req.url).timeout(timeout);
-        let merged_cookie = merge_cookie_header(&req.url, &req.headers);
         for (k, v) in &req.headers {
             if k.eq_ignore_ascii_case("cookie") && merged_cookie.is_some() {
-                continue; // 用合并后的版本,跳过原始 Cookie 头避免重复
+                continue;
+            }
+            if k.eq_ignore_ascii_case("user-agent") {
+                continue;
             }
             request = request.set(k, v);
         }
+        request = request.set("User-Agent", &effective_ua);
         if let Some(c) = merged_cookie.as_deref() {
             request = request.set("Cookie", c);
         }
 
-        let response = match req.body {
+        // ureq 把 4xx/5xx 包装成 Err(Error::Status(code, resp)) —— 必须拆回正常响应返回给前端，
+        // 否则 403(CF) / 468(雷池) / 503(WAF) 会直接变成 invoke 异常丢失响应头与挑战页 HTML。
+        let call_result = match req.body {
             Some(body) if !body.is_empty() => request.send_string(&body),
             _ => request.call(),
-        }
-        .map_err(|e| format!("{e}"))?;
+        };
+        let response = match call_result {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(_code, resp)) => resp,
+            Err(e) => return Err(format!("{e}")),
+        };
 
         let url = response.get_url().to_string();
         let status = response.status();
@@ -191,32 +255,37 @@ async fn script_http(req: HttpRequest) -> Result<HttpResponse, String> {
     .map_err(|e| format!("{e}"))?
 }
 
-/// HTTP/2-capable fetch —— 给 live.douyin.com 之类强制 HTTP/2 + ALPN h2 的端点用。
-/// 实现用 reqwest（rustls-tls + http2，无 encoding_rs 依赖）。
-#[tauri::command]
-async fn script_http_h2(req: HttpRequest) -> Result<HttpResponse, String> {
+async fn script_http_h2_inner(req: HttpRequest) -> Result<HttpResponse, String> {
     let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
-    let mut builder = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::limited(10))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36");
-    if let Some(p) = req.proxy_url.as_deref() {
-        if !p.is_empty() {
-            builder = builder
-                .proxy(reqwest::Proxy::all(p).map_err(|e| format!("proxy: {e}"))?);
-        }
-    }
-    let client = builder.build().map_err(|e| format!("client: {e}"))?;
+    let client = h2_client_for_opts(req.proxy_url.as_deref(), !req.no_redirect)?;
 
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("bad method: {e}"))?;
-    let mut request = client.request(method, &req.url);
+    let caller_ua = header_value(&req.headers, "User-Agent");
+    let effective_ua = waf_session::effective_ua_for_url(&req.url, caller_ua, DEFAULT_UA);
     let merged_cookie = merge_cookie_header(&req.url, &req.headers);
+
+    let mut request = client.request(method, &req.url).timeout(timeout);
     for (k, v) in &req.headers {
         if k.eq_ignore_ascii_case("cookie") && merged_cookie.is_some() {
             continue;
         }
+        if k.eq_ignore_ascii_case("user-agent") {
+            continue;
+        }
         request = request.header(k, v);
+    }
+    request = request.header("User-Agent", &effective_ua);
+    if header_value(&req.headers, "Accept-Language").is_none() {
+        request = request.header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+    }
+    if header_value(&req.headers, "sec-ch-ua").is_none() {
+        if let Some((ch_ua, ch_mobile, ch_platform)) = chrome_client_hints_for_ua(&effective_ua) {
+            request = request
+                .header("sec-ch-ua", ch_ua)
+                .header("sec-ch-ua-mobile", ch_mobile)
+                .header("sec-ch-ua-platform", ch_platform);
+        }
     }
     if let Some(c) = merged_cookie.as_deref() {
         request = request.header("Cookie", c);
@@ -244,6 +313,32 @@ async fn script_http_h2(req: HttpRequest) -> Result<HttpResponse, String> {
     })
 }
 
+/// HTTP/2-capable fetch —— 给 live.douyin.com / WAF 站点等需要 ALPN h2 + 浏览器头栈的端点用。
+/// 若目标站点已被标记为强 TLS/JA4 指纹绑定（`requires_webview`），透明转发到已过盾的隐藏同源 WebView。
+#[tauri::command]
+async fn script_http_h2(app: tauri::AppHandle, req: HttpRequest) -> Result<HttpResponse, String> {
+    if waf_session::requires_webview_transport(&req.url) {
+        return exec_webview_http(&app, req).await;
+    }
+    script_http_h2_inner(req).await
+}
+
+/// 显式通过已过盾的隐藏同源 WebView 发起请求（100% 复用 Chromium/WebKit 原生 TLS JA4 指纹、Cookie 与代理出口）。
+#[tauri::command]
+async fn script_http_webview(
+    app: tauri::AppHandle,
+    req: HttpRequest,
+) -> Result<HttpResponse, String> {
+    exec_webview_http(&app, req).await
+}
+
+/// 将站点标记为需要 WebView 原生浏览器网络栈传输（当携带验证 Cookie 走 reqwest 仍被 WAF 拦截时由前端触发）。
+#[tauri::command]
+fn mark_waf_webview_host(url: String) -> Result<(), String> {
+    waf_session::mark_requires_webview_transport(&url);
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 pub struct HttpBytesResponse {
     pub url: String,
@@ -254,6 +349,71 @@ pub struct HttpBytesResponse {
     pub body_base64: String,
 }
 
+async fn script_http_h2_bytes_inner(req: HttpRequest) -> Result<HttpBytesResponse, String> {
+    use base64::Engine;
+    let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
+    let client = h2_client_for(req.proxy_url.as_deref())?;
+
+    let method = reqwest::Method::from_bytes(req.method.as_bytes())
+        .map_err(|e| format!("bad method: {e}"))?;
+    let caller_ua = header_value(&req.headers, "User-Agent");
+    let effective_ua = waf_session::effective_ua_for_url(&req.url, caller_ua, DEFAULT_UA);
+    let merged_cookie = merge_cookie_header(&req.url, &req.headers);
+
+    let mut request = client.request(method, &req.url).timeout(timeout);
+    for (k, v) in &req.headers {
+        if k.eq_ignore_ascii_case("cookie") && merged_cookie.is_some() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case("user-agent") {
+            continue;
+        }
+        request = request.header(k, v);
+    }
+    request = request.header("User-Agent", &effective_ua);
+    if header_value(&req.headers, "Accept-Language").is_none() {
+        request = request.header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+    }
+    if header_value(&req.headers, "sec-ch-ua").is_none() {
+        if let Some((ch_ua, ch_mobile, ch_platform)) = chrome_client_hints_for_ua(&effective_ua) {
+            request = request
+                .header("sec-ch-ua", ch_ua)
+                .header("sec-ch-ua-mobile", ch_mobile)
+                .header("sec-ch-ua-platform", ch_platform);
+        }
+    }
+    if let Some(c) = merged_cookie.as_deref() {
+        request = request.header("Cookie", c);
+    }
+    if let Some(body) = req.body {
+        if !body.is_empty() {
+            request = request.body(body);
+        }
+    }
+    let response = request.send().await.map_err(|e| format!("{e}"))?;
+    let url = response.url().to_string();
+    let status = response.status().as_u16();
+    let mut headers = HashMap::new();
+    for (k, v) in response.headers().iter() {
+        if let Ok(vs) = v.to_str() {
+            headers.insert(k.as_str().to_string(), vs.to_string());
+        }
+    }
+    let bytes = response.bytes().await.map_err(|e| format!("body: {e}"))?;
+    let capped = if bytes.len() > 32 * 1024 * 1024 {
+        &bytes[..32 * 1024 * 1024]
+    } else {
+        &bytes[..]
+    };
+    let body_base64 = base64::engine::general_purpose::STANDARD.encode(capped);
+    Ok(HttpBytesResponse {
+        url,
+        status,
+        headers,
+        body_base64,
+    })
+}
+
 /// 与 `script_http` 同源,但**不做** UTF-8 lossy 解码 —— 返回原始字节的 base64。
 ///
 /// **为什么需要**:`script_http` 用 `read_to_string` 把 body 当 UTF-8 读,
@@ -262,28 +422,43 @@ pub struct HttpBytesResponse {
 /// content-type charset(TextDecoder 支持 gbk/gb18030)解码,或当二进制用。
 #[tauri::command]
 async fn script_http_bytes(req: HttpRequest) -> Result<HttpBytesResponse, String> {
+    if waf_session::is_verified_waf_host(&req.url) {
+        return script_http_h2_bytes_inner(req).await;
+    }
+
     tauri::async_runtime::spawn_blocking(move || -> Result<HttpBytesResponse, String> {
         use base64::Engine;
         let timeout = std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000));
         let agent = agent_for(req.proxy_url.as_deref())?;
 
-        let mut request = agent.request(&req.method, &req.url).timeout(timeout);
+        let caller_ua = header_value(&req.headers, "User-Agent");
+        let effective_ua = waf_session::effective_ua_for_url(&req.url, caller_ua, DEFAULT_UA);
         let merged_cookie = merge_cookie_header(&req.url, &req.headers);
+
+        let mut request = agent.request(&req.method, &req.url).timeout(timeout);
         for (k, v) in &req.headers {
             if k.eq_ignore_ascii_case("cookie") && merged_cookie.is_some() {
                 continue;
             }
+            if k.eq_ignore_ascii_case("user-agent") {
+                continue;
+            }
             request = request.set(k, v);
         }
+        request = request.set("User-Agent", &effective_ua);
         if let Some(c) = merged_cookie.as_deref() {
             request = request.set("Cookie", c);
         }
 
-        let response = match req.body {
+        let call_result = match req.body {
             Some(body) if !body.is_empty() => request.send_string(&body),
             _ => request.call(),
-        }
-        .map_err(|e| format!("{e}"))?;
+        };
+        let response = match call_result {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(_code, resp)) => resp,
+            Err(e) => return Err(format!("{e}")),
+        };
 
         let url = response.get_url().to_string();
         let status = response.status();
@@ -910,18 +1085,20 @@ fn apply_download_headers(
     url: &str,
     headers: &HashMap<String, String>,
 ) -> reqwest::RequestBuilder {
-    let has_ua = header_value(headers, "User-Agent").is_some();
+    let caller_ua = header_value(headers, "User-Agent");
+    let effective_ua = waf_session::effective_ua_for_url(url, caller_ua, DEFAULT_UA);
     let has_referer = header_value(headers, "Referer").is_some();
     let merged_cookie = merge_cookie_header(url, headers);
     for (k, v) in headers {
         if k.eq_ignore_ascii_case("cookie") && merged_cookie.is_some() {
             continue;
         }
+        if k.eq_ignore_ascii_case("user-agent") {
+            continue;
+        }
         req = req.header(k.as_str(), v.as_str());
     }
-    if !has_ua {
-        req = req.header("User-Agent", DEFAULT_UA);
-    }
+    req = req.header("User-Agent", effective_ua);
     if !has_referer {
         req = req.header("Referer", "https://movie.douban.com/");
     }
@@ -1730,7 +1907,7 @@ fn read_system_proxy() -> Result<Option<String>, String> {
 //   - m3u8 内容自动改写：子 URI / 密钥 URI 替换为 dyproxy:// 链接
 // ===========================================================================
 
-const DEFAULT_UA: &str =
+pub(crate) const DEFAULT_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 const ADS_KEYWORDS: &[&str] = &[
     "sponsor",
@@ -1831,7 +2008,8 @@ fn proxy_fetch(
     if let Some(secs) = timeout_secs {
         req = req.timeout(Duration::from_secs(secs));
     }
-    req = req.set("User-Agent", ua.unwrap_or(DEFAULT_UA));
+    let effective_ua = waf_session::effective_ua_for_url(target, ua, DEFAULT_UA);
+    req = req.set("User-Agent", &effective_ua);
     // 防盗链：调用方未指定 Referer 时回落到 https://movie.douban.com/。
     // 对齐 MoonTV 的 video-proxy / image-proxy 默认行为 —— Douban 关联的 VOD
     // 站普遍只校验 Referer host 是 douban，给一个合法 Douban Referer 即可放行。
@@ -1848,8 +2026,8 @@ fn proxy_fetch(
     req = req.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
     // 让上游分片走 HTTP keep-alive / 启用 gzip 协商(ureq 自动处理)
     req = req.set("Connection", "keep-alive");
-    // 若 jar 命中了 CF cookie(直播流也可能在 CF 后),透传一下
-    if let Some(cookie) = cf_cookies::get_cookie_header_for_url(target) {
+    // 若会话罐命中了人机验证 Cookie（直播流/切片也可能在 CF 或雷池后），透传携带
+    if let Some(cookie) = waf_session::get_cookie_header_for_url(target) {
         req = req.set("Cookie", &cookie);
     }
     // Origin 头:浏览器对跨域 HLS 请求会自动发,部分 CDN(如 chaturbate 的 mmcdn.com)
@@ -1939,7 +2117,8 @@ async fn proxy_fetch_h2(
     if let Some(secs) = timeout_secs {
         req = req.timeout(Duration::from_secs(secs));
     }
-    req = req.header("User-Agent", ua.unwrap_or(DEFAULT_UA));
+    let effective_ua = waf_session::effective_ua_for_url(target, ua, DEFAULT_UA);
+    req = req.header("User-Agent", &effective_ua);
     let referer_val = referer.filter(|s| !s.is_empty()).unwrap_or("https://movie.douban.com/");
     req = req.header("Referer", referer_val);
     // Origin 头:跨域 HLS/媒体请求浏览器会自动带,部分 CDN(chaturbate mmcdn 等)严格校验。
@@ -1963,18 +2142,18 @@ async fn proxy_fetch_h2(
     } else {
         req = req.header("Accept-Encoding", "gzip, deflate, br, zstd");
     }
-    // Chrome client hints —— mmcdn 的 bot detection 会拿这些做指纹判断,缺了就拒
-    req = req.header(
-        "sec-ch-ua",
-        "\"Chromium\";v=\"148\", \"Google Chrome\";v=\"148\", \"Not/A)Brand\";v=\"99\"",
-    );
-    req = req.header("sec-ch-ua-mobile", "?0");
-    req = req.header("sec-ch-ua-platform", "\"Windows\"");
+    // Chrome client hints —— 与实际发送的 User-Agent 版本对齐
+    if let Some((ch_ua, ch_mobile, ch_platform)) = chrome_client_hints_for_ua(&effective_ua) {
+        req = req
+            .header("sec-ch-ua", ch_ua)
+            .header("sec-ch-ua-mobile", ch_mobile)
+            .header("sec-ch-ua-platform", ch_platform);
+    }
     req = req.header("sec-fetch-dest", "empty");
     req = req.header("sec-fetch-mode", "cors");
     req = req.header("sec-fetch-site", "cross-site");
     req = req.header("priority", "u=1, i");
-    if let Some(cookie) = cf_cookies::get_cookie_header_for_url(target) {
+    if let Some(cookie) = waf_session::get_cookie_header_for_url(target) {
         req = req.header("Cookie", &cookie);
     }
     let resp = req.send().await.map_err(|e| format!("{e}"))?;
@@ -2396,235 +2575,1243 @@ fn inject_psch_pkey(url: &str, pkey: &str) -> String {
     format!("{}{}psch=v2&pkey={}", url, sep, pkey)
 }
 
-/// 打开 Cloudflare 人机验证独立窗口。
-///
-/// 流程:
-///   1. 用与后续 ureq/reqwest 完全一致的 UA + 代理新建窗口,导航到 `url`
-///   2. 用户在窗口里手动通过 CF challenge(点击复选框 / 等 JS 完成)
-///   3. 用户关闭窗口,我们在 `CloseRequested` 事件抽 cookies,过滤出 CF 系列写入 jar
-///   4. 返回是否拿到 `cf_clearance`(true = 验证通过,false = 用户取消 / 没通过)
-///
-/// 仅桌面端。移动端 `cookies()` API 在 Android 返空 Vec(Tauri #11330),
-/// iOS 多窗口体验也不好,统一走前端友好降级。
+/// 全局串行锁：多站点并发触发人机验证时依次弹窗，避免同一窗口 label 冲突或直接失败。
+fn challenge_window_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+#[cfg(not(desktop))]
+fn looks_like_challenge_title(title: &str) -> bool {
+    let t = title.trim().to_lowercase();
+    if t.is_empty() {
+        return false;
+    }
+    const KEYWORDS: &[&str] = &[
+        "just a moment",
+        "attention required",
+        "checking your browser",
+        "verify you are human",
+        "human verification",
+        "security check",
+        "security verification",
+        "unusual activity",
+        "bot protection",
+        "robot check",
+        "ddos-guard",
+        "wedos",
+        "altcha",
+        "safeline",
+        "雷池",
+        "人机验证",
+        "安全验证",
+        "访问验证",
+        "安全检查",
+        "浏览器安全检查",
+        "异常活动",
+        "请完成验证",
+        "请进行验证",
+        "请稍候",
+        "防火墙",
+    ];
+    KEYWORDS.iter().any(|kw| t.contains(kw))
+}
+
+fn looks_like_challenge_url(u: &Url) -> bool {
+    let h = u.host_str().unwrap_or("").to_ascii_lowercase();
+    let p = u.path().to_ascii_lowercase();
+    let q = u.query().unwrap_or("").to_ascii_lowercase();
+    h.contains("wedos.")
+        || p.contains("/.safeline/")
+        || p.contains("/cdn-cgi/challenge-platform/")
+        || p.contains("/btwaf")
+        || q.contains("wedos")
+}
+
+fn extract_cookie_expires_unix(c: &tauri::webview::Cookie<'_>) -> Option<i64> {
+    if let Some(max_age) = c.max_age() {
+        return Some(waf_session::now_unix_secs() + max_age.whole_seconds());
+    }
+    c.expires_datetime().map(|dt| dt.unix_timestamp())
+}
+
+fn collect_matching_webview_cookies(
+    cookies: Vec<tauri::webview::Cookie<'static>>,
+    target_hosts: &[String],
+    fallback_host: &str,
+) -> Vec<waf_session::StoredCookieInput> {
+    let mut out = Vec::new();
+    for c in cookies {
+        let raw_domain = c.domain().unwrap_or("").trim();
+        let effective_domain = if raw_domain.is_empty() {
+            fallback_host
+        } else {
+            raw_domain
+        };
+        if effective_domain.is_empty() {
+            continue;
+        }
+        if raw_domain.is_empty()
+            || waf_session::cookie_domain_relates_to_hosts(effective_domain, target_hosts)
+        {
+            out.push(waf_session::StoredCookieInput {
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+                raw_domain: effective_domain.to_string(),
+                path: c.path().unwrap_or("/").to_string(),
+                expires_at: extract_cookie_expires_unix(&c),
+            });
+        }
+    }
+    out
+}
+
 #[cfg(desktop)]
-#[tauri::command]
-async fn open_cf_challenge(
+async fn harvest_window_cookies(
+    win: &tauri::WebviewWindow,
+    parsed_url: &Url,
+    initial_host: &str,
+) -> (Vec<String>, Vec<waf_session::StoredCookieInput>) {
+    let mut target_hosts = vec![initial_host.to_string()];
+    let current_url = win.url().ok().unwrap_or_else(|| parsed_url.clone());
+    if let Some(cur_host) = current_url.host_str().map(|h| h.to_ascii_lowercase()) {
+        if !cur_host.is_empty() && !target_hosts.contains(&cur_host) {
+            target_hosts.push(cur_host);
+        }
+    }
+
+    let win_for_all = win.clone();
+    let all_res = tauri::async_runtime::spawn_blocking(move || win_for_all.cookies()).await;
+    let mut harvested = match all_res {
+        Ok(Ok(cookies)) => {
+            // global cookies() 包含全部站点的 cookie，只接纳显式带有匹配 domain 的条目
+            let mut filtered = Vec::new();
+            for c in cookies {
+                let raw_domain = c.domain().unwrap_or("").trim();
+                if raw_domain.is_empty() {
+                    continue;
+                }
+                if waf_session::cookie_domain_relates_to_hosts(raw_domain, &target_hosts) {
+                    filtered.push(waf_session::StoredCookieInput {
+                        name: c.name().to_string(),
+                        value: c.value().to_string(),
+                        raw_domain: raw_domain.to_string(),
+                        path: c.path().unwrap_or("/").to_string(),
+                        expires_at: extract_cookie_expires_unix(&c),
+                    });
+                }
+            }
+            filtered
+        }
+        _ => Vec::new(),
+    };
+
+    // 兜底：若全局 cookies() 未命中（例如部分平台 host-only cookie 无 domain 字段），用 cookies_for_url 补齐
+    if harvested.is_empty() {
+        let win_for_url = win.clone();
+        let url_clone = current_url.clone();
+        let fallback_host = current_url
+            .host_str()
+            .unwrap_or(initial_host)
+            .to_ascii_lowercase();
+        if let Ok(Ok(url_cookies)) =
+            tauri::async_runtime::spawn_blocking(move || win_for_url.cookies_for_url(url_clone))
+                .await
+        {
+            harvested =
+                collect_matching_webview_cookies(url_cookies, &target_hosts, &fallback_host);
+        }
+    }
+
+    (target_hosts, harvested)
+}
+
+#[cfg(desktop)]
+fn bare_host_key(host: &str) -> String {
+    let norm = host.trim().trim_start_matches('.').to_ascii_lowercase();
+    norm.strip_prefix("www.").unwrap_or(&norm).to_string()
+}
+
+#[cfg(desktop)]
+fn waf_window_label_for_host(host: &str) -> String {
+    let bare = bare_host_key(host);
+    let mut hash: u32 = 2166136261;
+    for b in bare.as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    let sanitized: String = bare
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(24)
+        .collect();
+    format!("waf-wv-{sanitized}-{hash:08x}")
+}
+
+#[cfg(desktop)]
+fn hidden_waf_windows() -> &'static std::sync::Mutex<Vec<String>> {
+    static LABELS: OnceLock<std::sync::Mutex<Vec<String>>> = OnceLock::new();
+    LABELS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[cfg(desktop)]
+fn register_hidden_waf_window(app: &tauri::AppHandle, label: &str) {
+    const MAX_HIDDEN_WAF_WINDOWS: usize = 4;
+    let mut to_evict: Vec<String> = Vec::new();
+    if let Ok(mut list) = hidden_waf_windows().lock() {
+        list.retain(|x| x != label);
+        list.push(label.to_string());
+        while list.len() > MAX_HIDDEN_WAF_WINDOWS {
+            to_evict.push(list.remove(0));
+        }
+    }
+    for old_label in to_evict {
+        if let Some(w) = app.get_webview_window(&old_label) {
+            eprintln!("[waf-webview] evicting oldest hidden webview {old_label}");
+            let _ = w.destroy();
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn destroy_waf_webview_for_url_or_host(app: &tauri::AppHandle, url_or_host: &str) {
+    let host = Url::parse(url_or_host)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_else(|| url_or_host.trim().to_ascii_lowercase());
+    if host.is_empty() {
+        return;
+    }
+    let label = waf_window_label_for_host(&host);
+    if let Ok(mut list) = hidden_waf_windows().lock() {
+        list.retain(|x| x != &label);
+    }
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.destroy();
+    }
+}
+
+#[cfg(not(desktop))]
+fn destroy_waf_webview_for_url_or_host(_app: &tauri::AppHandle, _url_or_host: &str) {}
+
+#[cfg(desktop)]
+fn destroy_all_waf_webviews(app: &tauri::AppHandle) {
+    let labels: Vec<String> = hidden_waf_windows()
+        .lock()
+        .map(|mut list| std::mem::take(&mut *list))
+        .unwrap_or_default();
+    for label in labels {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.destroy();
+        }
+    }
+    if let Some(w) = app.get_webview_window("cf-challenge") {
+        let _ = w.destroy();
+    }
+}
+
+#[cfg(desktop)]
+fn parse_eval_json<T: serde::de::DeserializeOwned>(raw: &str) -> Option<T> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "undefined" {
+        return None;
+    }
+    if let Ok(direct) = serde_json::from_str::<T>(trimmed) {
+        return Some(direct);
+    }
+    if let Ok(inner_str) = serde_json::from_str::<String>(trimmed) {
+        let inner = inner_str.trim();
+        if inner.is_empty() || inner == "null" || inner == "undefined" {
+            return None;
+        }
+        return serde_json::from_str::<T>(inner).ok();
+    }
+    None
+}
+
+#[cfg(desktop)]
+async fn eval_json_on_webview<T: serde::de::DeserializeOwned>(
+    win: &tauri::WebviewWindow,
+    js: &str,
+    timeout_ms: u64,
+) -> Option<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let tx_cell = std::sync::Mutex::new(Some(tx));
+    if win
+        .eval_with_callback(js, move |res| {
+            if let Ok(mut guard) = tx_cell.lock() {
+                if let Some(sender) = guard.take() {
+                    let _ = sender.send(res);
+                }
+            }
+        })
+        .is_err()
+    {
+        return None;
+    }
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
+        Ok(Ok(raw)) => parse_eval_json::<T>(&raw),
+        _ => None,
+    }
+}
+
+#[cfg(desktop)]
+#[derive(Debug, Default, Deserialize)]
+struct DomChallengeState {
+    #[serde(default)]
+    ready: bool,
+    #[serde(default)]
+    challenged: bool,
+    #[serde(default)]
+    body_len: usize,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    ua: String,
+}
+
+/// 读取验证窗口内实时渲染的 DOM 状态（覆盖全球/国内全量主流 WAF 组件 + 与厂商无关的结构/行为通用检测）。
+#[cfg(desktop)]
+async fn eval_dom_challenge_state(win: &tauri::WebviewWindow) -> Option<DomChallengeState> {
+    const PROBE_JS: &str = r#"(() => {
+      try {
+        const rs = document.readyState;
+        const ready = rs === "complete" || rs === "interactive";
+        const title = String(document.title || "").trim();
+        const bodyText = document.body ? String(document.body.innerText || "") : "";
+        const sample = bodyText.slice(0, 4000);
+        const htmlHead = document.documentElement ? String(document.documentElement.innerHTML || "").slice(0, 15000) : "";
+
+        const hasMediaOrArticle = Boolean(
+          document.querySelector("article, video, audio, .g1-collection-item, .vod-list, .module-items, .art_li, .swiper-slide")
+        );
+        const linkCount = document.querySelectorAll("a[href]").length;
+        const imgCount = document.querySelectorAll("img[src]").length;
+        const hasRichSiteStructure = hasMediaOrArticle || linkCount >= 12 || imgCount >= 6;
+
+        // 1. 专属于全屏拦截页的组件（正常业务正文不会出现）
+        const hasDedicatedWafGate = Boolean(
+          document.querySelector(
+            "altcha-widget, [data-altcha], awswaf-captcha, #px-captcha, .frc-captcha, #challenge-running, #challenge-stage, #challenge-form, #cf-please-wait, #sl-challenge, [id*='safeline-challenge'], iframe[src*='captcha-delivery.com'], iframe[src*='_Incapsula_Resource']"
+          )
+        );
+        // 2. 通用验证码组件（页脚/评论区也可能嵌，仅当页面无丰富站点内容结构时才判定为整页拦截）
+        const hasGenericCaptchaGate =
+          !hasRichSiteStructure &&
+          Boolean(
+            document.querySelector(
+              ".cf-turnstile, .g-recaptcha, .h-captcha, .geetest_holder, .geetest_radar_btn, #tcaptcha_transform_dy, .yidun_panel, .dx_captcha, iframe[src*='challenges.cloudflare.com'], iframe[src*='hcaptcha.com'], iframe[src*='recaptcha/api2/anchor'], iframe[src*='safeline'], iframe[src*='tcaptcha.qq.com']"
+            )
+          );
+
+        // 3. 与厂商无关的多语言通用验证页文本/结构判定（无丰富正文结构时生效）
+        const verifyLangRe = /wedos\.protection|wedos\s+global\s+protection|检测到.*异常(?:活动|流量|访问)|请完成.*(?:安全|人机)?验证|unusual (?:activity|traffic) from your|complete the (?:security|human|captcha) verification|just a moment|checking your browser|verifying your browser|attention required!\s*\|\s*cloudflare|ddos-guard|防火墙正在检查|访问验证|人机验证|安全验证|ロボットではありません|セキュリティ確認/i;
+        const textChallenged =
+          !hasRichSiteStructure &&
+          (verifyLangRe.test(title + "\n" + sample) ||
+            /^(?:人机验证|安全验证|访问验证|安全检查|浏览器安全检查|请完成安全验证|请进行人机验证|Security Check|Security Verification|Human Verification|Verify you are human|Robot Check|SafeLine|雷池|Attention Required.*)$/i.test(
+              title
+            ) ||
+            /\/\.safeline\/challenge|challenge-platform\/h\/[bg]\/orchestrate|\/_Incapsula_Resource/i.test(htmlHead));
+
+        const childScore = document.body ? document.body.children.length * 20 : 0;
+        return JSON.stringify({
+          ready,
+          challenged: hasDedicatedWafGate || hasGenericCaptchaGate || textChallenged,
+          body_len: Math.max(bodyText.trim().length, childScore),
+          url: String(location.href || ""),
+          ua: String(navigator.userAgent || ""),
+        });
+      } catch (e) {
+        return JSON.stringify({ ready: false, challenged: true, body_len: 0, url: "", ua: "" });
+      }
+    })()"#;
+    eval_json_on_webview::<DomChallengeState>(win, PROBE_JS, 1200).await
+}
+
+/// 记录验证窗或后台隐藏 WebView 在 `on_navigation` 时拦截到的直链媒体 / 302 外部跳转地址（避免直接打开 .mp4 产生后台声音或跨墙超时）。
+#[cfg(desktop)]
+fn intercepted_redirects() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    static MAP: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+#[cfg(desktop)]
+fn redirect_capture_active_set() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    static SET: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+#[cfg(desktop)]
+fn is_direct_media_redirect_url(u: &Url) -> bool {
+    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = u.path().to_ascii_lowercase();
+    host == "video.twimg.com"
+        || path.ends_with(".mp4")
+        || path.ends_with(".m3u8")
+        || path.ends_with(".flv")
+        || path.ends_with(".webm")
+        || path.ends_with(".mkv")
+        || path.ends_with(".m4v")
+}
+
+#[cfg(desktop)]
+fn build_webview_navigation_guard(win_label: String) -> impl Fn(&Url) -> bool + Send + 'static {
+    move |nav_url: &Url| {
+        if !matches!(nav_url.scheme(), "http" | "https") {
+            return true;
+        }
+        // 1. 任何时候若过盾后直接 302 跳向视频媒体文件（如 twivideo /api/video.php -> video.twimg.com/*.mp4），
+        //    立即截获该直链并取消 WebView 导航（防止后台自动播放出声或直连被墙媒体域卡死）
+        if is_direct_media_redirect_url(nav_url) {
+            eprintln!(
+                "[waf-webview] intercepted direct media redirect on {win_label}: {}",
+                nav_url
+            );
+            if let Ok(mut map) = intercepted_redirects().lock() {
+                map.insert(win_label.clone(), nav_url.to_string());
+            }
+            return false;
+        }
+
+        // 2. 若当前窗口正处于 `no_redirect: true` 跳转捕获模式，且跳向了非初始请求、非挑战路径的目标地址，截获并取消
+        if let Ok(active) = redirect_capture_active_set().lock() {
+            if let Some(source_url) = active.get(&win_label) {
+                let nav_str = nav_url.as_str();
+                let is_cf_internal = nav_str.contains("__cf_chl_")
+                    || nav_str.contains("/cdn-cgi/")
+                    || looks_like_challenge_url(nav_url);
+                if nav_str != source_url && !is_cf_internal {
+                    eprintln!(
+                        "[waf-webview] captured no_redirect target on {win_label}: {nav_str}"
+                    );
+                    if let Ok(mut map) = intercepted_redirects().lock() {
+                        map.insert(win_label.clone(), nav_str.to_string());
+                    }
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+#[cfg(desktop)]
+fn peek_intercepted_redirect(win_label: &str) -> Option<String> {
+    intercepted_redirects()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(win_label).cloned())
+}
+
+#[cfg(desktop)]
+fn take_intercepted_redirect(win_label: &str) -> Option<String> {
+    intercepted_redirects()
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(win_label))
+}
+
+#[cfg(desktop)]
+fn is_forbidden_browser_fetch_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "user-agent"
+            | "cookie"
+            | "cookie2"
+            | "host"
+            | "connection"
+            | "keep-alive"
+            | "content-length"
+            | "accept-encoding"
+            | "origin"
+            | "referer"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "dnt"
+    ) || lower.starts_with("sec-")
+        || lower.starts_with("proxy-")
+}
+
+#[cfg(desktop)]
+async fn ensure_hidden_waf_webview(
+    app: &tauri::AppHandle,
+    req_url: &Url,
+    host: &str,
+    caller_ua: Option<&str>,
+) -> Result<Option<tauri::WebviewWindow>, String> {
+    let label = waf_window_label_for_host(host);
+    if let Some(existing) = app.get_webview_window(&label) {
+        register_hidden_waf_window(app, &label);
+        return Ok(Some(existing));
+    }
+
+    // 应用重启后内存中尚无该隐藏 WebView：在后台静默拉起一个不可见同源窗口复用磁盘浏览器持久化 Cookie
+    let _serial_guard = challenge_window_lock().lock().await;
+    if let Some(existing) = app.get_webview_window(&label) {
+        register_hidden_waf_window(app, &label);
+        return Ok(Some(existing));
+    }
+
+    let origin_str = format!(
+        "{}://{}{}/",
+        req_url.scheme(),
+        host,
+        req_url.port().map(|p| format!(":{p}")).unwrap_or_default()
+    );
+    let origin_url = Url::parse(&origin_str).map_err(|e| format!("bad origin: {e}"))?;
+    let effective_ua = waf_session::effective_ua_for_url(&req_url.to_string(), caller_ua, DEFAULT_UA);
+
+    eprintln!("[waf-webview] spawning background webview {label} on {origin_str}");
+    let nav_guard = build_webview_navigation_guard(label.clone());
+    let win = tauri::WebviewWindowBuilder::new(
+        app,
+        &label,
+        tauri::WebviewUrl::External(origin_url),
+    )
+    .title("DouyTV WAF Session")
+    .inner_size(760.0, 820.0)
+    .visible(false)
+    .focused(false)
+    .skip_taskbar(true)
+    .user_agent(&effective_ua)
+    .on_navigation(nav_guard)
+    .build()
+    .map_err(|e| format!("spawn hidden webview failed: {e}"))?;
+
+    // 等待页面完成首次加载（若磁盘浏览器会话仍有效则直接就绪；若已过期回盾，则销毁隐藏窗交由可见验证窗处理）
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        if let Some(dom) = eval_dom_challenge_state(&win).await {
+            if !dom.ready {
+                continue;
+            }
+            let dom_host = Url::parse(&dom.url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_default();
+            if dom_host.is_empty() {
+                continue;
+            }
+            if dom.challenged {
+                eprintln!("[waf-webview] persisted browser session expired on {host}, falling back to interactive challenge");
+                let _ = win.destroy();
+                return Ok(None);
+            }
+            if waf_session::cookie_domain_relates_to_hosts(&dom_host, &[host.to_string()])
+                && dom.body_len > 0
+            {
+                register_hidden_waf_window(app, &label);
+                return Ok(Some(win));
+            }
+        }
+    }
+
+    let _ = win.destroy();
+    Ok(None)
+}
+
+#[cfg(desktop)]
+fn webview_nav_lock() -> &'static tokio::sync::Mutex<()> {
+    static NAV_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    NAV_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+#[cfg(desktop)]
+fn body_looks_like_inline_pow_or_challenge(body: &str) -> bool {
+    if body.len() > 120_000 {
+        return false;
+    }
+    let lower = body.to_lowercase();
+    if lower.contains("<article ")
+        || lower.contains("<article>")
+        || lower.contains("<video ")
+        || lower.contains("<video>")
+    {
+        return false;
+    }
+    lower.contains("<altcha-widget")
+        || (lower.contains("wedos.protection")
+            && (body.contains("检测到您的浏览器存在异常活动")
+                || body.contains("请完成下面的安全验证")
+                || lower.contains("unusual activity from your browser")
+                || lower.contains("complete the security verification")))
+        || lower.contains("/.safeline/challenge")
+        || lower.contains("id=\"challenge-running\"")
+}
+
+/// 当 `window.fetch`（`Sec-Fetch-Mode: cors`）收到非交互式 PoW / 仅限文档导航访问的软挑战时，
+/// 直接在**已隐藏的后台 WebView** 中静默执行 `win.navigate(url)` 让浏览器自动跑完 JS PoW 并取回渲染后的 HTML，全程不弹窗。
+#[cfg(desktop)]
+async fn try_silent_hidden_navigate_html(
+    win: &tauri::WebviewWindow,
+    target_url: &Url,
+    host: &str,
+) -> Option<HttpResponse> {
+    let _nav_guard = webview_nav_lock().lock().await;
+    eprintln!(
+        "[waf-webview] fetch hit inline PoW/gate, running silent background navigation for {}",
+        target_url
+    );
+    if win.navigate(target_url.clone()).is_err() {
+        return None;
+    }
+
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(4_500) {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let Some(dom) = eval_dom_challenge_state(win).await else {
+            continue;
+        };
+        if !dom.ready || dom.challenged || dom.body_len < 32 {
+            continue;
+        }
+        let Ok(cur_u) = Url::parse(&dom.url) else {
+            continue;
+        };
+        let Some(cur_host) = cur_u.host_str().map(|h| h.to_ascii_lowercase()) else {
+            continue;
+        };
+        if !waf_session::cookie_domain_relates_to_hosts(&cur_host, &[host.to_string()]) {
+            continue;
+        }
+
+        const HTML_EXTRACT_JS: &str = r#"JSON.stringify(document.documentElement ? "<!DOCTYPE html>\n" + document.documentElement.outerHTML : "")"#;
+        if let Some(outer_html) = eval_json_on_webview::<String>(win, HTML_EXTRACT_JS, 2000).await {
+            if !outer_html.is_empty() && !body_looks_like_inline_pow_or_challenge(&outer_html) {
+                let mut headers = HashMap::new();
+                headers.insert(
+                    "content-type".to_string(),
+                    "text/html; charset=utf-8".to_string(),
+                );
+                eprintln!(
+                    "[waf-webview] silent background navigation succeeded for {} ({} bytes)",
+                    dom.url,
+                    outer_html.len()
+                );
+                return Some(HttpResponse {
+                    url: dom.url,
+                    status: 200,
+                    headers,
+                    body: outer_html,
+                });
+            }
+        }
+    }
+    None
+}
+
+#[cfg(desktop)]
+async fn exec_webview_http(
+    app: &tauri::AppHandle,
+    req: HttpRequest,
+) -> Result<HttpResponse, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let parsed_req_url = Url::parse(&req.url).map_err(|e| format!("bad url: {e}"))?;
+    let req_host = parsed_req_url
+        .host_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if req_host.is_empty() {
+        return script_http_h2_inner(req).await;
+    }
+
+    let caller_ua = header_value(&req.headers, "User-Agent");
+    let win_label = waf_window_label_for_host(&req_host);
+
+    // 若刚刚在验证窗口过盾瞬间已经截获了该跳转直链（如 /api/video.php 302 -> video.twimg.com/*.mp4），0ms 直接返回
+    if req.no_redirect {
+        if let Some(captured) = take_intercepted_redirect(&win_label) {
+            let mut headers = HashMap::new();
+            headers.insert("location".to_string(), captured);
+            return Ok(HttpResponse {
+                url: req.url,
+                status: 302,
+                headers,
+                body: String::new(),
+            });
+        }
+    }
+
+    let Some(win) = ensure_hidden_waf_webview(app, &parsed_req_url, &req_host, caller_ua).await?
+    else {
+        return script_http_h2_inner(req).await;
+    };
+
+    // 对齐 www. 与裸域名（若站点在过盾后从 nudetik.com 规范化到了 www.nudetik.com，保持严格同源避免 CORS）
+    let mut fetch_url = parsed_req_url.clone();
+    let win_origin_opt = win.url().ok();
+    if let Some(ref win_url) = win_origin_opt {
+        if win_url.scheme() == fetch_url.scheme() {
+            if let Some(win_host) = win_url.host_str() {
+                let win_host_lower = win_host.to_ascii_lowercase();
+                if win_host_lower != req_host && bare_host_key(&win_host_lower) == bare_host_key(&req_host) {
+                    let _ = fetch_url.set_host(Some(&win_host_lower));
+                }
+            }
+        }
+    }
+
+    // `no_redirect: true` 在 WebView 模式下：浏览器 fetch manual 无法读取 opaque Location，
+    // 先尝试轻量 reqwest(携带最新 Cookie + UA)，若站点不校验 JA4 可 50ms 拿回 302 Location；
+    // 若 reqwest 被 403/挑战拦截，则通过隐藏 WebView 静默导航并由 `on_navigation` 原生截获 302 目标 URL！
+    if req.no_redirect && req.method.eq_ignore_ascii_case("GET") {
+        if let Ok(fast_res) = script_http_h2_inner(HttpRequest {
+            url: req.url.clone(),
+            method: req.method.clone(),
+            headers: req.headers.clone(),
+            body: None,
+            timeout_ms: req.timeout_ms,
+            proxy_url: req.proxy_url.clone(),
+            no_redirect: true,
+        })
+        .await
+        {
+            if (300..400).contains(&fast_res.status) {
+                return Ok(fast_res);
+            }
+        }
+
+        let _nav_guard = webview_nav_lock().lock().await;
+        let _ = take_intercepted_redirect(&win_label);
+        if let Ok(mut active) = redirect_capture_active_set().lock() {
+            active.insert(win_label.clone(), fetch_url.to_string());
+        }
+        let nav_started = win.navigate(fetch_url.clone()).is_ok();
+        let mut captured_loc: Option<String> = None;
+        if nav_started {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(5_000) {
+                tokio::time::sleep(Duration::from_millis(45)).await;
+                if let Some(loc) = take_intercepted_redirect(&win_label) {
+                    captured_loc = Some(loc);
+                    break;
+                }
+                if let Some(dom) = eval_dom_challenge_state(&win).await {
+                    if dom.ready && dom.challenged {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Ok(mut active) = redirect_capture_active_set().lock() {
+            active.remove(&win_label);
+        }
+        if let Some(loc) = captured_loc {
+            let mut headers = HashMap::new();
+            headers.insert("location".to_string(), loc);
+            return Ok(HttpResponse {
+                url: req.url,
+                status: 302,
+                headers,
+                body: String::new(),
+            });
+        }
+    }
+
+    let mut clean_headers: HashMap<String, String> = HashMap::new();
+    for (k, v) in &req.headers {
+        if !is_forbidden_browser_fetch_header(k) {
+            clean_headers.insert(k.clone(), v.clone());
+        }
+    }
+
+    let same_origin_referrer = header_value(&req.headers, "Referer").and_then(|r| {
+        let ref_u = Url::parse(r).ok()?;
+        let win_u = win_origin_opt.as_ref()?;
+        if ref_u.scheme() == win_u.scheme() && ref_u.host_str() == win_u.host_str() {
+            Some(r.to_string())
+        } else {
+            None
+        }
+    });
+
+    static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    let job_id = format!("wf_{}_{}", waf_session::now_unix_ms(), seq);
+    let timeout_ms = req.timeout_ms.unwrap_or(25_000);
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WebviewJobCfg {
+        id: String,
+        url: String,
+        method: String,
+        headers: HashMap<String, String>,
+        referrer: Option<String>,
+        body: Option<String>,
+        timeout_ms: u64,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct WebviewJobResult {
+        #[serde(default)]
+        done: bool,
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        status: u16,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        error: String,
+    }
+
+    let cfg_json = serde_json::to_string(&WebviewJobCfg {
+        id: job_id.clone(),
+        url: fetch_url.to_string(),
+        method: req.method.clone(),
+        headers: clean_headers,
+        referrer: same_origin_referrer,
+        body: req.body.clone().filter(|s| !s.is_empty()),
+        timeout_ms,
+    })
+    .map_err(|e| format!("serialize webview job: {e}"))?;
+
+    let start_js = format!(
+        r#"(() => {{
+          const cfg = {cfg_json};
+          window.__dy_jobs = window.__dy_jobs || {{}};
+          window.__dy_jobs[cfg.id] = {{ done: false }};
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs || 25000);
+          const opts = {{
+            method: cfg.method || "GET",
+            headers: cfg.headers || {{}},
+            credentials: "include",
+            redirect: "follow",
+            signal: ctrl.signal,
+          }};
+          if (cfg.referrer) {{
+            try {{ opts.referrer = cfg.referrer; }} catch (_) {{}}
+          }}
+          if (cfg.body) {{
+            opts.body = cfg.body;
+          }}
+          fetch(cfg.url, opts)
+            .then(async (res) => {{
+              clearTimeout(timer);
+              const headers = {{}};
+              res.headers.forEach((v, k) => {{ headers[k] = v; }});
+              const body = await res.text();
+              window.__dy_jobs[cfg.id] = {{
+                done: true,
+                ok: true,
+                url: res.url || cfg.url,
+                status: res.status,
+                headers,
+                body,
+              }};
+            }})
+            .catch((err) => {{
+              clearTimeout(timer);
+              window.__dy_jobs[cfg.id] = {{
+                done: true,
+                ok: false,
+                error: String(err && err.message ? err.message : err),
+              }};
+            }});
+        }})();"#
+    );
+
+    win.eval(start_js)
+        .map_err(|e| format!("webview eval failed: {e}"))?;
+
+    let job_id_json = serde_json::to_string(&job_id).unwrap_or_else(|_| "\"\"".to_string());
+    let poll_js = format!(
+        r#"(() => {{
+          const jobs = window.__dy_jobs;
+          const key = {job_id_json};
+          if (!jobs || !jobs[key] || !jobs[key].done) return null;
+          const r = jobs[key];
+          delete jobs[key];
+          return JSON.stringify(r);
+        }})()"#
+    );
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.saturating_add(2_000));
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        if let Some(res) = eval_json_on_webview::<WebviewJobResult>(&win, &poll_js, 1500).await {
+            if !res.done {
+                continue;
+            }
+            if res.ok {
+                // 若是 GET 页面请求在 fetch (cors 模式) 下仍拿到了后台自动 PoW 验证页，
+                // 先在当前隐藏 WebView 内静默导航跑完 PoW 取回 HTML，避免给用户闪出可见验证窗
+                if req.method.eq_ignore_ascii_case("GET")
+                    && body_looks_like_inline_pow_or_challenge(&res.body)
+                {
+                    if let Some(nav_resp) =
+                        try_silent_hidden_navigate_html(&win, &fetch_url, &req_host).await
+                    {
+                        return Ok(nav_resp);
+                    }
+                }
+                eprintln!(
+                    "[waf-webview] {} {} -> {} ({} bytes)",
+                    req.method,
+                    fetch_url,
+                    res.status,
+                    res.body.len()
+                );
+                return Ok(HttpResponse {
+                    url: if res.url.is_empty() {
+                        fetch_url.to_string()
+                    } else {
+                        res.url
+                    },
+                    status: res.status,
+                    headers: res.headers,
+                    body: res.body,
+                });
+            }
+            eprintln!(
+                "[waf-webview] fetch failed inside webview ({}), falling back to reqwest h2",
+                res.error
+            );
+            return script_http_h2_inner(req).await;
+        }
+    }
+
+    Err(format!("webview fetch timeout after {timeout_ms}ms: {}", req.url))
+}
+
+#[cfg(not(desktop))]
+async fn exec_webview_http(
+    _app: &tauri::AppHandle,
+    req: HttpRequest,
+) -> Result<HttpResponse, String> {
+    script_http_h2_inner(req).await
+}
+
+/// 打开通用人机验证独立窗口（支持 Cloudflare、WEDOS.protection、长亭雷池 SafeLine、宝塔/阿里云盾及通用人机验证）。
+///
+/// 流程：
+///   1. 串行排队获取验证锁；若排队期间同站点已由并发请求完成验证，直接共享成功结果
+///   2. 显式固定 WebView `User-Agent`，打开真实受保护 URL
+///   3. 后台通过 `eval_dom_challenge_state` 实时探查页面渲染 DOM，确认挑战组件（如 WEDOS/Altcha/Turnstile/雷池）已消失且目标站页面稳定就绪后自动完成
+///   4. 收割同域/父域 Cookie + 真实 `navigator.userAgent` 落盘，并将该窗口**隐藏保留在后台池**（`win.hide()`），
+///      供后续对强 TLS/JA4 指纹校验站点（如 WEDOS.protection）通过 `script_http_webview` 原生浏览器栈无缝代发请求
+#[cfg(desktop)]
+async fn run_human_challenge(
     app: tauri::AppHandle,
     url: String,
     ua: Option<String>,
     proxy_url: Option<String>,
     force: Option<bool>,
 ) -> Result<bool, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+    use tauri::webview::PageLoadEvent;
+    use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
     use tokio::sync::oneshot;
 
-    eprintln!(
-        "[cf-challenge] command invoked, url={url}, ua={:?}, proxy={:?}, force={:?}",
-        ua.as_deref().map(|s| &s[..s.len().min(40)]),
-        proxy_url,
-        force
-    );
-
     let parsed_url = Url::parse(&url).map_err(|e| format!("bad url: {e}"))?;
-    let host = parsed_url.host_str().unwrap_or("").to_lowercase();
+    if !matches!(parsed_url.scheme(), "http" | "https") {
+        return Err("unsupported url scheme".into());
+    }
+    let host = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
     if host.is_empty() {
         return Err("url has no host".into());
     }
 
-    // force=true 时清除旧的 cf_clearance（调用方已确认现有 cookie 无效）
-    if force.unwrap_or(false) {
-        cf_cookies::clear_clearance_for_host(&host);
-        eprintln!("[cf-challenge] force=true, cleared stale cf_clearance for {host}");
-    } else {
-        // 非 force 模式：如果 jar 里已经有 cf_clearance,说明上一次验证刚刚成功 —— 直接返 true,
-        // 避免被同一波并发请求二次触发弹窗
-        if cf_cookies::get_cookie_header_for_url(&url)
-            .map(|s| s.contains("cf_clearance="))
-            .unwrap_or(false)
-        {
-            eprintln!("[cf-challenge] jar already has cf_clearance for {host}, skipping window");
-            return Ok(true);
-        }
+    let invoked_at_ms = waf_session::now_unix_ms();
+    let _serial_guard = challenge_window_lock().lock().await;
+
+    // 排队等待期间若同源/父域刚刚完成过验证，直接复用，不重复弹窗也不误删新凭证
+    if waf_session::host_verified_since(&url, invoked_at_ms) {
+        eprintln!("[waf-challenge] {host} was verified while waiting in queue, reusing session");
+        return Ok(true);
     }
 
-    // 已有窗口:不要关掉(否则第二个 invoke 把第一个的窗口关了,用户看到"闪一下")
-    // 直接 focus,然后等当前用户操作 —— 但 Rust 端没有共享 oneshot,简单返回 false 让前端走兜底
-    if let Some(existing) = app.get_webview_window("cf-challenge") {
-        eprintln!("[cf-challenge] window already exists, focusing it and returning false (caller will retry next round)");
-        let _ = existing.set_focus();
-        return Ok(false);
+    let is_force = force.unwrap_or(false);
+    if !is_force && waf_session::is_verified_waf_host(&url) {
+        eprintln!("[waf-challenge] active waf session exists for {host}, skipping window");
+        return Ok(true);
     }
 
-    let mut builder = WebviewWindowBuilder::new(
+    if is_force {
+        waf_session::clear_session_for_url_or_host(&url);
+    }
+
+    let effective_ua = ua
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_UA)
+        .to_string();
+
+    let win_label = waf_window_label_for_host(&host);
+    eprintln!(
+        "[waf-challenge] opening verification window ({win_label}) for {url} (ua={}, proxy={:?}, force={is_force})",
+        &effective_ua[..effective_ua.len().min(48)],
+        proxy_url
+    );
+
+    // 清理该站点可能已有的旧隐藏窗口及残留截获记录，重新建立干净的验证窗口
+    let _ = take_intercepted_redirect(&win_label);
+    if let Some(old_win) = app.get_webview_window(&win_label) {
+        let _ = old_win.destroy();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+
+    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrd};
+    let load_finished_count = Arc::new(AtomicU32::new(0));
+    let load_count_for_cb = load_finished_count.clone();
+    let nav_guard = build_webview_navigation_guard(win_label.clone());
+
+    // 初始先以不可见模式创建窗口：若浏览器持久化 Cookie 仍有效或属于 0.5~1.5s 自动完成的后台 JS PoW，
+    // 全程静默完成不闪窗；仅当超过 1.8s 仍处于挑战拦截状态（确实需要人工点击/滑块）时才显示窗口。
+    let builder = WebviewWindowBuilder::new(
         &app,
-        "cf-challenge",
+        &win_label,
         WebviewUrl::External(parsed_url.clone()),
     )
-    .title("人机验证 — 通过后请关闭此窗口")
-    .inner_size(720.0, 800.0)
+    .title("人机验证 — 完成页面验证后将自动继续")
+    .inner_size(760.0, 820.0)
     .min_inner_size(480.0, 600.0)
-    .resizable(true);
-
-    if let Some(u) = ua.as_deref().filter(|s| !s.is_empty()) {
-        builder = builder.user_agent(u);
-    }
-    // 不调 builder.proxy_url() —— Windows WebView2 每窗口代理设置和已初始化的主窗口
-    // 环境冲突,新窗口起不来(symptom: build() Ok 但 webview 进程立即崩,
-    // is_visible() 报 "failed to receive message from webview")。
-    // WebView2 默认走 Windows 系统代理,用户的代理设置在 sysproxy 里已生效,
-    // 所以即便不显式传 proxy_url,实际效果也一样。
-    // 仅当用户"manual"模式且填的代理 ≠ 系统代理时会有差异 —— 那是已知限制。
-    if let Some(p) = proxy_url.as_deref().filter(|s| !s.is_empty()) {
-        eprintln!(
-            "[cf-challenge] note: ureq proxy={p} (webview 不显式设代理,依赖 Windows 系统代理)"
-        );
-    }
-
-    eprintln!("[cf-challenge] building window...");
-    let win = match builder.build() {
-        Ok(w) => {
-            eprintln!("[cf-challenge] window built OK");
-            w
+    .visible(false)
+    .focused(false)
+    .skip_taskbar(true)
+    .resizable(true)
+    .user_agent(&effective_ua)
+    .on_navigation(nav_guard)
+    .on_page_load(move |_win, payload| {
+        if matches!(payload.event(), PageLoadEvent::Finished) {
+            load_count_for_cb.fetch_add(1, AtomicOrd::Relaxed);
         }
-        Err(e) => {
-            eprintln!("[cf-challenge] build failed: {e}");
-            return Err(format!("build window failed: {e}"));
-        }
-    };
+    });
 
-    // Build 完后显式 show + 居中 + 抢焦点 —— builder 级 .center()/.focused() 在
-    // Windows 上有时不可靠(窗口还没拿到最终尺寸时算位置,可能放屏幕外)
-    use tauri::{LogicalPosition, LogicalSize};
+    let win = builder
+        .build()
+        .map_err(|e| format!("build verification window failed: {e}"))?;
+
     if let Ok(Some(monitor)) = win.current_monitor() {
         let size = monitor.size();
         let scale = monitor.scale_factor();
         let logical_w = size.width as f64 / scale;
         let logical_h = size.height as f64 / scale;
-        let win_w = 720.0_f64.min(logical_w - 40.0);
-        let win_h = 800.0_f64.min(logical_h - 80.0);
+        let win_w = 760.0_f64.min(logical_w - 40.0);
+        let win_h = 820.0_f64.min(logical_h - 80.0);
         let x = ((logical_w - win_w) / 2.0).max(0.0);
         let y = ((logical_h - win_h) / 2.0).max(0.0);
         let _ = win.set_size(LogicalSize::new(win_w, win_h));
         let _ = win.set_position(LogicalPosition::new(x, y));
     }
-    let _ = win.show();
-    let _ = win.unminimize();
-    let _ = win.set_focus();
-    match win.is_visible() {
-        Ok(v) => eprintln!("[cf-challenge] post-show is_visible={v}"),
-        Err(e) => eprintln!("[cf-challenge] is_visible() error: {e}"),
+
+    #[derive(Clone, Copy)]
+    enum CloseReason {
+        UserCloseRequested,
+        WindowDestroyed,
     }
 
-    // oneshot: 窗口关闭事件 → 唤醒等待
-    let (tx, rx) = oneshot::channel::<()>();
-    let tx_holder: Arc<Mutex<Option<oneshot::Sender<()>>>> = Arc::new(Mutex::new(Some(tx)));
+    // 仅在交互验证阶段拦截关闭按钮，验证完成后窗口隐藏驻留时不再拦截系统销毁
+    let challenge_active = Arc::new(AtomicBool::new(true));
+    let challenge_active_for_evt = challenge_active.clone();
+
+    let (tx, mut rx) = oneshot::channel::<CloseReason>();
+    let tx_holder: Arc<Mutex<Option<oneshot::Sender<CloseReason>>>> =
+        Arc::new(Mutex::new(Some(tx)));
     let tx_clone = tx_holder.clone();
-    win.on_window_event(move |event| {
-        match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                // 关键:阻止默认关闭,否则 WebView2 立即销毁,后面 cookies() 拿不到东西
-                // (报错: "failed to receive message from webview")。
-                // 我们在 rx.await 后抽完 cookie 再显式 win.destroy()。
-                eprintln!(
-                    "[cf-challenge] event: CloseRequested (prevent_close, will extract cookies first)"
-                );
+    win.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            if challenge_active_for_evt.load(Ordering::SeqCst) {
                 api.prevent_close();
                 if let Ok(mut guard) = tx_clone.lock() {
                     if let Some(s) = guard.take() {
-                        let _ = s.send(());
+                        let _ = s.send(CloseReason::UserCloseRequested);
                     }
                 }
-            }
-            WindowEvent::Destroyed => {
-                // 兜底:进程级强制销毁(主窗口关、应用退出等)。
-                // 这条路径下 cookies() 必然失败,只能放弃。
-                eprintln!("[cf-challenge] event: Destroyed");
-                if let Ok(mut guard) = tx_clone.lock() {
-                    if let Some(s) = guard.take() {
-                        let _ = s.send(());
-                    }
-                }
-            }
-            WindowEvent::Focused(f) => {
-                eprintln!("[cf-challenge] event: Focused({f})");
-            }
-            WindowEvent::Resized(_) => {}
-            WindowEvent::Moved(_) => {}
-            other => {
-                eprintln!("[cf-challenge] event: {other:?}");
             }
         }
+        WindowEvent::Destroyed => {
+            if let Ok(mut guard) = tx_clone.lock() {
+                if let Some(s) = guard.take() {
+                    let _ = s.send(CloseReason::WindowDestroyed);
+                }
+            }
+        }
+        _ => {}
     });
 
-    eprintln!("[cf-challenge] waiting for user to close window...");
+    let mut auto_detected = false;
+    let mut close_reason: Option<CloseReason> = None;
+    let mut actual_dom_ua: Option<String> = None;
 
-    // 阻塞等用户操作 —— 没有超时,用户就是要花时间手动验证
-    let _ = rx.await;
-
-    eprintln!("[cf-challenge] proceeding to cookie extraction (window still alive)");
-
-    // 抽 cookie —— 此时 WebView2 还在(prevent_close 阻止了销毁)
-    let win_clone = win.clone();
-    let cookies_result = tauri::async_runtime::spawn_blocking(move || win_clone.cookies())
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // 不管成功失败,把窗口真正销毁
-    let _ = win.destroy();
-
-    let cookies = match cookies_result {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("[cf-challenge] cookies() error: {e}");
-            return Ok(false);
+    let dom_is_verified_target = |dom: &DomChallengeState| -> bool {
+        if !dom.ready || dom.challenged || dom.body_len < 32 {
+            return false;
         }
+        let Ok(u) = Url::parse(&dom.url) else {
+            return false;
+        };
+        if !matches!(u.scheme(), "http" | "https") || looks_like_challenge_url(&u) {
+            return false;
+        }
+        let Some(cur_host) = u.host_str().map(|h| h.to_ascii_lowercase()) else {
+            return false;
+        };
+        waf_session::cookie_domain_relates_to_hosts(&cur_host, std::slice::from_ref(&host))
     };
 
-    eprintln!("[cf-challenge] got {} cookies total", cookies.len());
+    let started_at = Instant::now();
+    let mut window_shown = false;
+    let mut last_logged_summary = String::new();
+    loop {
+        tokio::select! {
+            res = &mut rx => {
+                close_reason = res.ok();
+                break;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(600)) => {
+                // 若过盾后直接触发了视频直链跳转（如 /api/video.php -> video.twimg.com/*.mp4），已被 on_navigation 截获，立即完成收割
+                if let Some(media_loc) = peek_intercepted_redirect(&win_label) {
+                    eprintln!(
+                        "[waf-challenge] challenge passed and redirected to media URL: {media_loc}"
+                    );
+                    auto_detected = true;
+                    break;
+                }
 
-    // 过滤出归属于目标 host 的 cookie(覆盖父域,如 .chaturbate.com 也算 chaturbate.com 的)
-    let mut harvested: Vec<(String, String)> = Vec::new();
-    for c in cookies {
-        let domain = c
-            .domain()
-            .unwrap_or("")
-            .trim_start_matches('.')
-            .to_lowercase();
-        if domain.is_empty() {
-            continue;
-        }
-        if host == domain || host.ends_with(&format!(".{}", domain)) {
-            harvested.push((c.name().to_string(), c.value().to_string()));
+                let load_count = load_finished_count.load(AtomicOrd::Relaxed);
+
+                if let Some(dom1) = eval_dom_challenge_state(&win).await {
+                    let summary = format!(
+                        "loads={} ready={} challenged={} body_len={} url={}",
+                        load_count, dom1.ready, dom1.challenged, dom1.body_len, dom1.url
+                    );
+                    if summary != last_logged_summary {
+                        eprintln!("[waf-challenge] probe: {summary}");
+                        last_logged_summary = summary;
+                    }
+                    if dom_is_verified_target(&dom1) {
+                        // 二次采样稳定确认（400ms 后仍在目标域且无任何挑战组件）
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        if let Some(dom2) = eval_dom_challenge_state(&win).await {
+                            if dom_is_verified_target(&dom2) {
+                                eprintln!(
+                                    "[waf-challenge] DOM verified pass on {} (body_len={}, shown={window_shown})",
+                                    dom2.url,
+                                    dom2.body_len
+                                );
+                                if !dom2.ua.trim().is_empty() {
+                                    actual_dom_ua = Some(dom2.ua);
+                                }
+                                auto_detected = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // 超过 1.8s 仍未静默通过（确实需要人工点击/滑块或慢加载等待），才把验证窗口显示出来
+                if !window_shown && started_at.elapsed() >= Duration::from_millis(1_800) {
+                    let _ = win.set_skip_taskbar(false);
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                    window_shown = true;
+                    eprintln!("[waf-challenge] interactive verification required, window shown");
+                }
+            }
         }
     }
+
+    challenge_active.store(false, Ordering::SeqCst);
+
+    if matches!(close_reason, Some(CloseReason::WindowDestroyed)) && !auto_detected {
+        eprintln!("[waf-challenge] window destroyed externally before cookie extraction");
+        return Ok(false);
+    }
+
+    // 若是用户手动点 × 关窗：检查关闭瞬间页面是否仍停在挑战页（若仍是挑战页说明用户主动取消）
+    if matches!(close_reason, Some(CloseReason::UserCloseRequested)) && !auto_detected {
+        if let Some(dom) = eval_dom_challenge_state(&win).await {
+            if dom.challenged || dom.body_len == 0 {
+                eprintln!("[waf-challenge] user closed window while challenge still active (cancelled)");
+                let _ = win.destroy();
+                return Ok(false);
+            }
+            if !dom.ua.trim().is_empty() {
+                actual_dom_ua = Some(dom.ua);
+            }
+        }
+    }
+
+    let final_ua = actual_dom_ua.unwrap_or(effective_ua);
+    let (target_hosts, harvested) = harvest_window_cookies(&win, &parsed_url, &host).await;
+
+    // 关键：隐藏保留该已验证的同源 WebView（而非 destroy），以便对 WEDOS.protection 等绑定浏览器 TLS 指纹的站点直接走 WebView fetch
+    let _ = win.hide();
+    let _ = win.set_skip_taskbar(true);
+    register_hidden_waf_window(&app, &win_label);
 
     eprintln!(
-        "[cf-challenge] {} cookies matched host {}",
+        "[waf-challenge] harvested {} cookies for hosts {:?}",
         harvested.len(),
-        host
+        target_hosts
     );
-    for (n, _) in &harvested {
-        eprintln!("[cf-challenge]   - {n}");
+    for c in &harvested {
+        eprintln!(
+            "[waf-challenge]   cookie: {} (domain={}, path={})",
+            c.name, c.raw_domain, c.path
+        );
     }
 
-    let got_clearance = cf_cookies::store_cookies_for_host(&host, harvested);
-    eprintln!("[cf-challenge] got_clearance={got_clearance}");
-    Ok(got_clearance)
+    if !harvested.is_empty() {
+        let stored = waf_session::store_harvested_session(
+            &target_hosts,
+            harvested,
+            &final_ua,
+            proxy_url.as_deref(),
+        );
+        eprintln!(
+            "[waf-challenge] stored {} cookies (definite_clearance={}), hidden webview retained as {win_label}",
+            stored.stored_cookies,
+            stored.got_definite_clearance
+        );
+    } else {
+        // 某些纯前端 PoW / sessionStorage 验证可能不种传统可见 Cookie，保留隐藏 WebView 仍可正常同源请求
+        waf_session::mark_requires_webview_transport(&url);
+        eprintln!(
+            "[waf-challenge] 0 cookies extracted, marked {host} to use retained WebView transport ({win_label})"
+        );
+    }
+
+    Ok(true)
 }
 
 #[cfg(not(desktop))]
-#[tauri::command]
-async fn open_cf_challenge(
+async fn run_human_challenge(
     app: tauri::AppHandle,
     url: String,
     ua: Option<String>,
-    _proxy_url: Option<String>,
+    proxy_url: Option<String>,
     force: Option<bool>,
 ) -> Result<bool, String> {
     #[cfg(target_os = "android")]
     {
-        let _ = (app, url, ua, force);
+        let _ = (
+            app,
+            url,
+            ua,
+            proxy_url,
+            force,
+            challenge_window_lock,
+            looks_like_challenge_title,
+            looks_like_challenge_url,
+            collect_matching_webview_cookies,
+        );
         return Ok(false);
     }
 
@@ -2633,40 +3820,55 @@ async fn open_cf_challenge(
         use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
         let parsed_url = Url::parse(&url).map_err(|e| format!("bad url: {e}"))?;
-        let host = parsed_url.host_str().unwrap_or("").to_lowercase();
+        if !matches!(parsed_url.scheme(), "http" | "https") {
+            return Err("unsupported url scheme".into());
+        }
+        let host = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
         if host.is_empty() {
             return Err("url has no host".into());
         }
 
-        if force.unwrap_or(false) {
-            cf_cookies::clear_clearance_for_host(&host);
-        } else if cf_cookies::get_cookie_header_for_url(&url)
-            .map(|s| s.contains("cf_clearance="))
-            .unwrap_or(false)
-        {
+        let invoked_at_ms = waf_session::now_unix_ms();
+        let _serial_guard = challenge_window_lock().lock().await;
+
+        if waf_session::host_verified_since(&url, invoked_at_ms) {
             return Ok(true);
         }
 
-        if app.get_webview_window("cf-challenge").is_some() {
-            return Ok(false);
+        let is_force = force.unwrap_or(false);
+        if !is_force && waf_session::is_verified_waf_host(&url) {
+            return Ok(true);
         }
 
-        let mut builder = WebviewWindowBuilder::new(
+        let pre_jar_cookies = waf_session::get_cookies_map_for_host(&host);
+        if is_force {
+            waf_session::clear_session_for_url_or_host(&url);
+        }
+
+        let effective_ua = ua
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_UA)
+            .to_string();
+
+        if let Some(stale) = app.get_webview_window("cf-challenge") {
+            let _ = stale.destroy();
+        }
+
+        let win = WebviewWindowBuilder::new(
             &app,
             "cf-challenge",
             WebviewUrl::External(parsed_url.clone()),
         )
-        .title("人机验证");
+        .title("人机验证")
+        .user_agent(&effective_ua)
+        .build()
+        .map_err(|e| format!("build window failed: {e}"))?;
 
-        if let Some(u) = ua.as_deref().filter(|s| !s.is_empty()) {
-            builder = builder.user_agent(u);
-        }
+        let target_hosts = vec![host.clone()];
+        let mut last_harvested: Vec<waf_session::StoredCookieInput> = Vec::new();
 
-        let win = builder
-            .build()
-            .map_err(|e| format!("build window failed: {e}"))?;
-
-        let mut got_clearance = false;
         for _ in 0..150 {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
@@ -2674,34 +3876,26 @@ async fn open_cf_challenge(
                 break;
             }
 
+            let cur_url = win.url().ok().unwrap_or_else(|| parsed_url.clone());
+            let title = win.title().unwrap_or_default();
             let win_ref = win.clone();
-            let cookies_result =
-                tauri::async_runtime::spawn_blocking(move || win_ref.cookies())
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let cookies_result = tauri::async_runtime::spawn_blocking(move || win_ref.cookies())
+                .await
+                .map_err(|e| e.to_string())?;
 
             if let Ok(cookies) = cookies_result {
-                let mut harvested: Vec<(String, String)> = Vec::new();
-                let mut found_clearance = false;
-                for c in cookies {
-                    let domain = c
-                        .domain()
-                        .unwrap_or("")
-                        .trim_start_matches('.')
-                        .to_lowercase();
-                    if domain.is_empty() {
-                        continue;
-                    }
-                    if host == domain || host.ends_with(&format!(".{}", domain)) {
-                        if c.name() == "cf_clearance" {
-                            found_clearance = true;
-                        }
-                        harvested.push((c.name().to_string(), c.value().to_string()));
-                    }
-                }
-                if found_clearance {
-                    cf_cookies::store_cookies_for_host(&host, harvested);
-                    got_clearance = true;
+                let harvested = collect_matching_webview_cookies(cookies, &target_hosts, &host);
+                let got_pass = harvested.iter().any(|c| {
+                    waf_session::is_definite_pass_cookie(&c.name)
+                        && !c.value.is_empty()
+                        && pre_jar_cookies.get(&c.name) != Some(&c.value)
+                });
+                let page_ok = !looks_like_challenge_url(&cur_url)
+                    && !title.trim().is_empty()
+                    && !looks_like_challenge_title(&title)
+                    && !harvested.is_empty();
+                last_harvested = harvested;
+                if got_pass || page_ok {
                     break;
                 }
             }
@@ -2711,14 +3905,53 @@ async fn open_cf_challenge(
             let _ = w.destroy();
         }
 
-        return Ok(got_clearance);
+        if last_harvested.is_empty() {
+            return Ok(false);
+        }
+        let stored = waf_session::store_harvested_session(
+            &target_hosts,
+            last_harvested,
+            &effective_ua,
+            proxy_url.as_deref(),
+        );
+        return Ok(stored.stored_cookies > 0);
     }
 
     #[allow(unreachable_code)]
     {
-        let _ = (app, url, ua);
+        let _ = (app, url, ua, proxy_url, force);
         Ok(false)
     }
+}
+
+#[tauri::command]
+async fn open_human_challenge(
+    app: tauri::AppHandle,
+    url: String,
+    ua: Option<String>,
+    proxy_url: Option<String>,
+    force: Option<bool>,
+) -> Result<bool, String> {
+    run_human_challenge(app, url, ua, proxy_url, force).await
+}
+
+/// 兼容旧版插件直接 invoke("open_cf_challenge") 的命令别名。
+#[tauri::command]
+async fn open_cf_challenge(
+    app: tauri::AppHandle,
+    url: String,
+    ua: Option<String>,
+    proxy_url: Option<String>,
+    force: Option<bool>,
+) -> Result<bool, String> {
+    run_human_challenge(app, url, ua, proxy_url, force).await
+}
+
+#[tauri::command]
+fn clear_waf_session(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    waf_session::clear_session_for_url_or_host(&url);
+    destroy_waf_webview_for_url_or_host(&app, &url);
+    Ok(())
 }
 
 #[tauri::command]
@@ -3186,6 +4419,18 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .setup(|app| {
+            if let Ok(config_dir) = app.path().app_config_dir() {
+                waf_session::init_persistence(config_dir);
+            }
+            #[cfg(desktop)]
+            if let Some(main_win) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                main_win.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        destroy_all_waf_webviews(&handle);
+                    }
+                });
+            }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 let _ = app.handle().plugin(tauri_plugin_updater::Builder::new().build());
@@ -3195,8 +4440,6 @@ pub fn run() {
                     eprintln!("[tray] setup failed: {e}");
                 }
             }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            let _ = app;
             // 启动本地流式 HTTP 代理（FLV / MPEG-TS 直播用）
             stream_proxy::start();
             Ok(())
@@ -3313,9 +4556,13 @@ pub fn run() {
                 let host_rejects_origin = is_image_path
                     || target_host.ends_with(".twimg.com")
                     || target_host == "twimg.com";
-                // 仅显式选择 HTTP/2 的插件启用分段播放，并将选择传给 HLS 子资源。
+                // 仅显式选择 HTTP/2 的插件启用分段播放，并将选择传给 HLS 子资源；
+                // 已通过人机验证的站点自动优先走 HTTP/2 浏览器请求栈以对齐指纹。
                 let http2 = params.get("http2").is_some_and(|v| v == "1");
-                let want_h2 = http2 || host_needs_chrome_fingerprint || host_needs_h2_pool;
+                let want_h2 = http2
+                    || host_needs_chrome_fingerprint
+                    || host_needs_h2_pool
+                    || waf_session::is_verified_waf_host(target_url);
 
                 let fetch_result = if want_h2 {
                     if is_m3u8_path {
@@ -3546,6 +4793,7 @@ pub fn run() {
             hot_cache::hot_cache_clear,
             script_http,
             script_http_h2,
+            script_http_webview,
             script_http_bytes,
             scan_local_videos,
             scan_music_folder,
@@ -3563,7 +4811,10 @@ pub fn run() {
             is_desktop_lyric_open,
             set_desktop_lyric_passthrough,
             push_desktop_lyric,
+            open_human_challenge,
             open_cf_challenge,
+            clear_waf_session,
+            mark_waf_webview_host,
             set_mouflon_keys,
             get_mouflon_keys,
             fc2_resolve_hls,

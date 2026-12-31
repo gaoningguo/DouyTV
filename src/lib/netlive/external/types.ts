@@ -32,12 +32,19 @@ export type AllowedTauriCommand =
   | "mfc_list_online"
   | "mfc_diagnose"
   | "get_stream_proxy_port"
+  | "open_human_challenge"
   | "open_cf_challenge"
+  | "clear_waf_session"
   | "set_mouflon_keys"
   | "get_mouflon_keys";
 
 export interface NetLiveScriptContext {
   fetch: (url: string, init?: NetLiveScriptFetchInit) => Promise<NetLiveScriptFetchResponse>;
+  /** 主动拉起网页人机验证窗口（适用于业务级自定义验证码），验证成果自动存入会话罐供后续请求与直播流代理携带。 */
+  verifyChallenge: (
+    url: string,
+    opts?: { ua?: string; force?: boolean }
+  ) => Promise<boolean>;
   invoke: <T = unknown>(cmd: AllowedTauriCommand, args?: Record<string, unknown>) => Promise<T>;
   log: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void; error: (...args: unknown[]) => void };
   utils: {
@@ -64,6 +71,10 @@ export interface NetLiveScriptFetchInit {
   body?: string;
   timeout?: number;
   http2?: boolean;
+  expectJson?: boolean;
+  challengeUrl?: string;
+  skipChallenge?: boolean;
+  noRedirect?: boolean;
 }
 
 export interface NetLiveScriptFetchResponse {
