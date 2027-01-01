@@ -110,14 +110,14 @@ export default function TelegramAccountPanel() {
 
   // 后台同步期间轮询实时进度
   useEffect(() => {
-    if (!isTauri || !status?.syncing) return;
+    if (!isTauri || (!busy && !status?.syncing)) return;
     const timer = window.setInterval(() => {
       invoke<TelegramStatusPayload>("telegram_get_status")
         .then((res) => applyStatus(res, false))
         .catch(() => {});
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [status?.syncing, applyStatus]);
+  }, [busy, status?.syncing, applyStatus]);
 
   const matchedScript = useMemo(
     () =>
@@ -688,6 +688,9 @@ export default function TelegramAccountPanel() {
           </div>
         </div>
 
+        {status?.config.max_videos_per_channel === 0 && (
+          <p className="text-[11px] text-cream-dim">不限模式会补扫可访问的历史消息，每 200 条保存进度。只读取元数据，首次同步可能耗时较长，无需重建索引。</p>
+        )}
         {/* 同步按钮与进度 */}
         {status?.syncing && (
           <div
@@ -710,7 +713,7 @@ export default function TelegramAccountPanel() {
             style={{ background: "var(--ember)", color: "var(--ink)" }}
           >
             <IconRefresh size={12} className={status?.syncing ? "animate-spin" : ""} />
-            <span>{status?.syncing ? "同步进行中…" : "增量同步新视频"}</span>
+            <span>{status?.syncing ? "同步进行中…" : status?.config.max_videos_per_channel === 0 ? "同步并补齐历史" : "增量同步新视频"}</span>
           </button>
 
           <button

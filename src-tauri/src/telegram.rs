@@ -1500,6 +1500,141 @@ mod desktop {
         None
     }
 
+    type VideoRow = (i64, i32, String, String, String, i64, String, Option<i64>);
+
+    fn index_row(msg: &grammers_client::message::Message, ch: &DiscoveredChannel, include_noforwards: bool) -> Option<VideoRow> {
+        if !include_noforwards && message_is_noforwards(msg) {
+            return None;
+        }
+        let Some((doc, size, mime)) = extract_video_document(msg) else {
+            return None;
+        };
+
+        let collapsed = msg
+            .text()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let title = if collapsed.is_empty() {
+            format!("{} #{}", ch.title, msg.id())
+        } else {
+            collapsed.chars().take(180).collect()
+        };
+        let posted_at = msg.date().to_string();
+        let duration = extract_video_duration(&doc);
+
+        Some((
+            ch.channel_id,
+            msg.id(),
+            ch.title.clone(),
+            title,
+            posted_at,
+            size as i64,
+            mime,
+            duration,
+        ))
+    }
+
+    async fn write_rows(tx: &mut sqlx::Transaction<'_, Sqlite>, batch: &[VideoRow]) -> Result<(), sqlx::Error> {
+        for (cid, mid, cname, title, posted, size, mime, dur) in batch {
+            sqlx::query(
+                "INSERT OR REPLACE INTO videos
+                 (channel_id, message_id, channel, title, posted_at, size, mime_type, duration)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(cid)
+            .bind(mid)
+            .bind(cname)
+            .bind(title)
+            .bind(posted)
+            .bind(size)
+            .bind(mime)
+            .bind(dur)
+            .execute(&mut **tx).await?;
+        }
+        Ok(())
+    }
+
+    // A previous limited search only proves that the newest ID was seen. It
+    // says nothing about holes or the oldest accessible message in history.
+    #[derive(Default, serde::Deserialize, Serialize)]
+    struct HistoryCursor {
+        newest: i32,
+        before: i32, // exclusive; zero with a nonzero newest means complete
+    }
+
+    impl HistoryCursor {
+        fn checkpoint(&mut self, head: bool, newest: i32, previous: i32, done: bool) {
+            // A failed refresh must replay new messages until it meets the old head.
+            if !head || done { self.newest = newest; }
+            if !head { self.before = if done { 0 } else { previous }; }
+        }
+    }
+
+    async fn save_history_batch(pool: &SqlitePool, key: &str, cursor: &HistoryCursor, rows: &[VideoRow]) -> sqlx::Result<()> {
+        let mut tx = pool.begin().await?;
+        write_rows(&mut tx, rows).await?;
+        sqlx::query("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)")
+            .bind(key).bind(serde_json::to_string(cursor).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
+            .execute(&mut *tx).await?;
+        tx.commit().await
+    }
+
+    async fn sync_unlimited(
+        state: &TelegramState, client: &Client, pool: &SqlitePool, ch: &DiscoveredChannel,
+        peer: PeerRef, include_noforwards: bool, progress: &str,
+    ) -> Result<usize, String> {
+        let key = format!("history:{}:{}", ch.channel_id, include_noforwards);
+        let mut cursor: HistoryCursor = sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = ?")
+            .bind(&key).fetch_optional(pool).await.map_err(|e| e.to_string())?
+            .and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let mut count = 0usize;
+        let mut scanned = 0usize;
+        // First close the gap above the high water mark, then resume the tail.
+        for head in [true, false] {
+            if head && cursor.newest == 0 { continue; }
+            if !head && cursor.newest != 0 && cursor.before == 0 { break; }
+            let mut history = client.iter_messages(peer).offset_id(if head { 0 } else { cursor.before });
+            let mut newest = cursor.newest;
+            let mut previous = if head { 0 } else { cursor.before };
+            let mut done = false;
+            while !done {
+                let mut rows = Vec::new();
+                for _ in 0..200 {
+                    let msg = loop {
+                        match history.next().await {
+                            Ok(m) => break m,
+                            Err(InvocationError::Rpc(rpc)) if rpc.code == 420 => {
+                                let wait = rpc.value.unwrap_or(5).max(1) as u64;
+                                *state.sync_progress.write().await = format!("{progress} · Telegram 限流，等待 {wait} 秒");
+                                tokio::time::sleep(Duration::from_secs(wait)).await;
+                            }
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    };
+                    let Some(msg) = msg else { done = true; break; };
+                    let id = msg.id();
+                    if head && id <= cursor.newest { done = true; break; }
+                    if id <= 0 || (previous > 0 && id >= previous) {
+                        return Err("历史消息游标未前进".into());
+                    }
+                    previous = id;
+                    newest = newest.max(id);
+                    scanned += 1;
+                    if let Some(row) = index_row(&msg, ch, include_noforwards) { rows.push(row); }
+                }
+                cursor.checkpoint(head, newest, previous, done);
+                save_history_batch(pool, &key, &cursor, &rows).await.map_err(|e| e.to_string())?;
+                count += rows.len();
+                *state.sync_progress.write().await = format!("{progress} · 已读 {scanned} 条消息 / {count} 个视频");
+            }
+        }
+        sqlx::query("UPDATE channels SET latest_msg_id = ?, video_count = (SELECT COUNT(*) FROM videos WHERE channel_id = ?) WHERE channel_id = ?")
+            .bind(cursor.newest).bind(ch.channel_id).bind(ch.channel_id)
+            .execute(pool).await.map_err(|e| e.to_string())?;
+        Ok(count)
+    }
+
     async fn run_sync_inner(app: &AppHandle, full_rebuild: bool) -> Result<String, String> {
         ensure_initialized(app).await?;
         let state = app.state::<TelegramState>();
@@ -1593,6 +1728,8 @@ mod desktop {
             }
 
             if full_rebuild {
+                sqlx::query("DELETE FROM meta WHERE key LIKE 'history:%'")
+                    .execute(&pool).await.map_err(|e| e.to_string())?;
                 sqlx::query("UPDATE channels SET latest_msg_id = 0, video_count = 0")
                     .execute(&pool)
                     .await
@@ -1605,6 +1742,7 @@ mod desktop {
 
             let total_targets = targets.len();
             let mut added_or_updated = 0usize;
+            let mut failures = Vec::new();
 
             for (idx, (ch, peer_ref)) in targets.iter().enumerate() {
                 *state.sync_progress.write().await = format!(
@@ -1612,6 +1750,15 @@ mod desktop {
                     idx + 1,
                     ch.title
                 );
+
+                if cfg.max_videos_per_channel == 0 {
+                    let progress = format!("({}/{total_targets}) {}", idx + 1, ch.title);
+                    match sync_unlimited(&state, &client, &pool, ch, *peer_ref, cfg.include_noforwards, &progress).await {
+                        Ok(n) => added_or_updated += n,
+                        Err(e) => failures.push(format!("{}: {e}", ch.title)),
+                    }
+                    continue;
+                }
 
                 let old_cursor: i32 = if full_rebuild {
                     0
@@ -1648,7 +1795,8 @@ mod desktop {
                             continue;
                         }
                         Err(e) => {
-                            eprintln!("[telegram] skip channel {} on error: {e}", ch.title);
+                            failures.push(format!("{}: {e}", ch.title));
+                            new_cursor = old_cursor;
                             break;
                         }
                     };
@@ -1662,37 +1810,8 @@ mod desktop {
                     if msg.id() > new_cursor {
                         new_cursor = msg.id();
                     }
-                    if !cfg.include_noforwards && message_is_noforwards(&msg) {
-                        continue;
-                    }
-                    let Some((doc, size, mime)) = extract_video_document(&msg) else {
-                        continue;
-                    };
-
-                    let collapsed = msg
-                        .text()
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let title = if collapsed.is_empty() {
-                        format!("{} #{}", ch.title, msg.id())
-                    } else {
-                        collapsed.chars().take(180).collect()
-                    };
-                    let posted_at = msg.date().to_string();
-                    let duration = extract_video_duration(&doc);
-
-                    batch.push((
-                        ch.channel_id,
-                        msg.id(),
-                        ch.title.clone(),
-                        title,
-                        posted_at,
-                        size as i64,
-                        mime,
-                        duration,
-                    ));
-
+                    let Some(row) = index_row(&msg, ch, cfg.include_noforwards) else { continue; };
+                    batch.push(row);
                     scanned_in_ch += 1;
                     if cfg.max_videos_per_channel > 0 && scanned_in_ch >= cfg.max_videos_per_channel
                     {
@@ -1702,24 +1821,7 @@ mod desktop {
 
                 if !batch.is_empty() {
                     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-                    for (cid, mid, cname, title, posted, size, mime, dur) in &batch {
-                        sqlx::query(
-                            "INSERT OR REPLACE INTO videos
-                             (channel_id, message_id, channel, title, posted_at, size, mime_type, duration)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        )
-                        .bind(cid)
-                        .bind(mid)
-                        .bind(cname)
-                        .bind(title)
-                        .bind(posted)
-                        .bind(size)
-                        .bind(mime)
-                        .bind(dur)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    }
+                    write_rows(&mut tx, &batch).await.map_err(|e| e.to_string())?;
                     tx.commit().await.map_err(|e| e.to_string())?;
                     added_or_updated += batch.len();
                 }
@@ -1741,6 +1843,9 @@ mod desktop {
                 .await;
             }
 
+            if !failures.is_empty() {
+                return Err(format!("{} 个频道未完成，已保留进度；下次同步将重试。{}", failures.len(), failures[0]));
+            }
             let ts = now_ms();
             let _ = sqlx::query(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sync_at', ?)",
@@ -2158,6 +2263,40 @@ mod desktop {
     #[cfg(test)]
     mod api_tests {
         use super::*;
+
+        #[tokio::test]
+        async fn unlimited_backfill_survives_restart_and_head_refresh() -> Result<(), Box<dyn std::error::Error>> {
+            let dir = tempfile::tempdir()?;
+            let db = dir.path().join("history.db");
+            let pool = open_index_pool(&db).await?;
+            let key = "history:123:true";
+            let row = |id| (123, id, "demo".into(), format!("clip {id}"), "2026-12-31".into(), 10, "video/mp4".into(), None);
+            let mut cursor = HistoryCursor::default();
+            // Simulate an old 500-item cap, then replay the first 200 rows.
+            let mut tx = pool.begin().await?;
+            write_rows(&mut tx, &(29501..=30000).map(row).collect::<Vec<_>>()).await?;
+            tx.commit().await?;
+            cursor.checkpoint(false, 30000, 29801, false);
+            save_history_batch(&pool,key,&cursor,&(29801..=30000).map(row).collect::<Vec<_>>()).await?;
+            pool.close().await;
+            let pool = open_index_pool(&db).await?;
+            let stored:String = sqlx::query_scalar("SELECT value FROM meta WHERE key=?").bind(key).fetch_one(&pool).await?;
+            let mut cursor:HistoryCursor = serde_json::from_str(&stored)?;
+            cursor.checkpoint(true, 30001, 30001, false);
+            assert_eq!(cursor.newest,30000);
+            cursor.checkpoint(true, 30001, 30001, true);
+            assert_eq!(cursor.before,29801);
+            save_history_batch(&pool,key,&cursor,&[row(30001)]).await?;
+            while cursor.before != 0 {
+                let start = (cursor.before - 200).max(1);
+                let rows:Vec<_> = (start..cursor.before).map(row).collect();
+                cursor.checkpoint(false,cursor.newest,start,start == 1);
+                save_history_batch(&pool,key,&cursor,&rows).await?;
+            }
+            assert_eq!(index_counts(&pool,&[123]).await,(1,30001));
+            pool.close().await;
+            Ok(())
+        }
 
         #[test]
         fn media_tickets_are_scoped_and_expire() {

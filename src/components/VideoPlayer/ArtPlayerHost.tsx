@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import Artplayer from "artplayer";
+import { followPictureInPicture, retirePlayer, trackPlayer } from "./pictureInPicture";
 import artplayerPluginDanmuku from "artplayer-plugin-danmuku";
 import type { Danmu } from "artplayer-plugin-danmuku";
 import Hls from "hls.js";
@@ -482,6 +483,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
         (video as HTMLVideoElement & { hls?: Hls }).hls = hls;
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (hlsRef.current !== hls) return;
           if (!data.fatal) return;
           // 网络错误 → 上抛真实状态码 + 提示，UI 提供「重试」/「重新解析」
           const statusCode = data.response?.code;
@@ -569,6 +571,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
         // hls 同款 video.hls 字段；这里挂个 mpegtsPlayer 字段，cleanup 钩子认得到
         (video as HTMLVideoElement & { mpegtsPlayer?: mpegts.Player }).mpegtsPlayer = player;
         player.on(mpegts.Events.ERROR, (errType, errDetail) => {
+          if (mpegtsRef.current !== player) return;
           const msg = `FLV ${errType}${errDetail ? `: ${errDetail}` : ""}`;
           setError(msg);
           onError?.(new Error(msg));
@@ -1021,6 +1024,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
         ],
       });
       artRef.current = art;
+      trackPlayer(art.template.$video);
 
       // ready 后应用保存的倍速 + 起播点
       art.once("ready", () => {
@@ -1053,6 +1057,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
 
       // 进度上报（节流 2s，对齐原 VideoPlayer）
       art.on("video:timeupdate", () => {
+        if (artRef.current !== art) return;
         const now = Date.now();
         if (now - lastProgressTs.current < 2000) return;
         lastProgressTs.current = now;
@@ -1084,6 +1089,7 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
       });
 
       art.on("video:ended", () => {
+        if (artRef.current !== art) return;
         propsRef.current.onProgress?.(art.duration || 0, art.duration || 0);
         fireEnded();
       });
@@ -1095,33 +1101,22 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
       // 所以这里直接放弃 pointer 拦截。
 
       return () => {
-        try {
-          if (hlsRef.current) {
-            hlsRef.current.destroy();
-            hlsRef.current = null;
-          }
-          if (mpegtsRef.current) {
-            try {
-              mpegtsRef.current.destroy();
-            } catch {
-              /* ignore */
-            }
-            mpegtsRef.current = null;
-          }
-          // Agora WebRTC 清理:走 module-level singleton + leave chain,避免 StrictMode
-          // 双 mount 时两次 join 同一 token 撞 UID_CONFLICT。schedule 立即返回,实际 leave
-          // 异步排队执行;下次 attachAgora `await agoraLeaveChain` 会等它跑完。
-          if (agoraGlobalClient) {
-            scheduleAgoraLeave(agoraGlobalClient, agoraGlobalTracks);
-            agoraGlobalClient = null;
-            agoraGlobalTracks = [];
-            agoraContainerRef.current = null;
-          }
-          art.destroy(false);
-        } catch (e) {
-          console.warn("[ArtPlayerHost] destroy failed", e);
-        }
         artRef.current = null;
+        const hls = hlsRef.current;
+        const mpegts = mpegtsRef.current;
+        hlsRef.current = null;
+        mpegtsRef.current = null;
+        if (agoraGlobalClient) {
+          scheduleAgoraLeave(agoraGlobalClient, agoraGlobalTracks);
+          agoraGlobalClient = null;
+          agoraGlobalTracks = [];
+          agoraContainerRef.current = null;
+        }
+        retirePlayer(art.template.$video, () => {
+          try { hls?.destroy(); } catch (e) { console.warn("[HLS] destroy failed", e); }
+          try { mpegts?.destroy(); } catch (e) { console.warn("[FLV] destroy failed", e); }
+          try { art.destroy(false); } catch (e) { console.warn("[ArtPlayerHost] destroy failed", e); }
+        });
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [item.id]); // 仅在切换到不同 item 时重建；同 item URL 变化走 switch
@@ -1148,16 +1143,22 @@ const ArtPlayerHost = forwardRef<VideoPlayerHandle, VideoPlayerProps>(
       }
     }, [props.onPrevEpisode, props.onNextEpisode]);
 
+    useEffect(() => {
+      endedFiredRef.current = false;
+      lastProgressTs.current = 0;
+    }, [item.id, wrappedUrl, active]);
+
     // active 切换 → 播放/暂停
     useEffect(() => {
       const art = artRef.current;
       if (!art) return;
       if (active) {
         art.play().catch(() => {});
+        return followPictureInPicture(art.template.$video);
       } else {
         art.pause();
       }
-    }, [active]);
+    }, [active, item.id]);
 
     // 键盘快捷键 — window 级监听（capture 阶段），不依赖 ArtPlayer 焦点。
     //   - Play 模式（controls=true）：所有键都处理（空格/方向/F/P/M/K）
