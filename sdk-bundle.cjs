@@ -13870,7 +13870,7 @@ var apis = (source) => {
     getMusicUrl(songInfo, type) {
       if (!musicUrlResolver) {
         return Promise.reject(
-          new Error(`\u672A\u914D\u7F6E\u64AD\u653E\u89E3\u6790\u6E90\uFF08${source}\uFF09\u3002\u8BF7\u5728\u300C\u97F3\u4E50\u6E90\u300D\u6DFB\u52A0\u5E76\u542F\u7528 \u6D1B\u96EA\u811A\u672C / OmniParse / TuneHub \u540E\u518D\u64AD\u653E\u3002`)
+          new Error(`\u672A\u914D\u7F6E\u64AD\u653E\u89E3\u6790\u6E90\uFF08${source}\uFF09\u3002\u8BF7\u5728\u300C\u97F3\u4E50\u6E90\u300D\u6DFB\u52A0\u5E76\u542F\u7528 \u6D1B\u96EA\u811A\u672C / OmniParse \u540E\u518D\u64AD\u653E\u3002`)
         );
       }
       return Promise.resolve(musicUrlResolver(source, songInfo, type));

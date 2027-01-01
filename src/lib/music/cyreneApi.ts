@@ -2,10 +2,7 @@
  * CyreneMusic 聚合音源适配器（nekofun 风格后端）。
  *  - 搜索/元数据：OmniParse 多平台 REST（/search、/qq/search、/kugou/search）。
  *    ⚠️ OmniParse 源码只暴露 netease/qq/kugou，无 /kuwo/*，故不含酷我。
- *  - 播放解析：三种模式（对应 CyreneMusic audioSourceService 的 AudioSourceType）：
- *      omni    —— {playBase}/song?id=&quality=…（OmniParse，默认）
- *      tunehub —— TuneHub V3：POST {playBase}/v1/parse + X-API-Key（按文档实测）
- *      lx      —— {playBase}/url/{source}/{id}/{quality}
+ *  - 播放解析：OmniParse（默认）或 LX（直链模板 / 脚本执行）。
  * 已验证：nekofun 公共实例搜索可用；播放链在公共实例 404（公共聚合器禁播放），需用户填自有后端。
  */
 import { scriptFetch } from "@/source-script/fetch";
@@ -190,75 +187,6 @@ const LX_SOURCE_CODE: Partial<Record<MusicPlatform, string>> = {
   kg: "kg",
   kw: "kw",
 };
-const TUNEHUB_SOURCE: Partial<Record<MusicPlatform, string>> = {
-  wy: "netease",
-  tx: "qq",
-  kw: "kuwo",
-};
-
-/** TuneHub V3 音质档位(/v1/parse 的 quality 参数)。仅 128k/320k/flac/flac24bit;192k 归一到 320k。 */
-function tunehubQuality(quality: MusicQuality): string {
-  switch (quality) {
-    case "128k":
-      return "128k";
-    case "flac":
-      return "flac";
-    case "flac24bit":
-      return "flac24bit";
-    default:
-      return "320k";
-  }
-}
-
-/**
- * TuneHub V3 播放解析:POST {base}/v1/parse + header X-API-Key,返回 data.data[0]。
- * (旧实现用的 GET ?type=url 在 V3 不存在,真实服务返回 404。)
- */
-async function resolveTunehub(
-  source: MusicSourceDescriptor,
-  song: MusicSong,
-  platform: MusicPlatform,
-  quality: MusicQuality
-): Promise<MusicPlayResult> {
-  const base = playBase(source);
-  if (!base) throw new Error("TuneHub 缺少后端地址");
-  const src = TUNEHUB_SOURCE[platform];
-  if (!src) throw new Error(`TuneHub 不支持平台 ${platform}(仅 netease/qq/kuwo)`);
-  if (!source.token) throw new Error("TuneHub 需要 API Key(在音源 token 填写 th_ 开头的 key)");
-
-  const res = await scriptFetch(`${base}/v1/parse`, {
-    method: "POST",
-    headers: {
-      ...headersFor(source),
-      "Content-Type": "application/json",
-      "X-API-Key": source.token,
-    },
-    json: { platform: src, ids: song.id, quality: tunehubQuality(quality) },
-    timeout: 15000,
-  });
-  if (!res.ok) {
-    throw new Error((await res.text()) || `TuneHub 请求失败 ${res.status}`);
-  }
-  const record = asRecord(await res.json<unknown>());
-  if (!record) throw new Error("TuneHub 返回格式异常");
-  const code = asNumber(record.code);
-  if (code !== undefined && code !== 0) {
-    throw new Error(asString(record.message) || `TuneHub 错误码 ${code}`);
-  }
-  const data = asRecord(record.data);
-  const first = Array.isArray(data?.data) ? asRecord(data?.data[0]) : undefined;
-  const direct = asString(first?.url);
-  if (!direct) {
-    throw new Error(asString(first?.error) || "TuneHub 未返回播放地址(积分不足/版权)");
-  }
-  return {
-    url: direct,
-    directUrl: direct,
-    quality: asString(first?.actualQuality) || quality,
-    headers: source.headers,
-    lyric: asString(first?.lyrics) || undefined,
-  };
-}
 
 /**
  * 构建 OmniParse 播放请求。netease 是 POST /song（body {ids,level,type}，源码 index.ts 确证），
@@ -330,11 +258,6 @@ export async function resolveCyrene(
     const cacheKey = `${source.id}:${source.updatedAt ?? 0}`;
     const direct = await getLxRuntimeMusicUrl(cacheKey, code, lxCode, song.id, String(quality));
     return { url: direct, directUrl: direct, quality, headers: source.headers };
-  }
-
-  // TuneHub V3:独立的 POST /v1/parse 流程(响应结构与 omni/lx 不同,提前返回)。
-  if (mode === "tunehub") {
-    return resolveTunehub(source, song, platform, quality);
   }
 
   const base = playBase(source);

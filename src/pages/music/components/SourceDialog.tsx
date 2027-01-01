@@ -15,13 +15,12 @@ import { EmptyBlock } from "./ui";
 import { SourceRow } from "./SourceRow";
 
 /** 添加音源的类型(对齐 CyreneMusic 的类型选择 + 我们额外保留的网易/LX Server/插件)。 */
-type AddType = "netease" | "omni" | "lx" | "tunehub" | "lx-server" | "plugin";
+type AddType = "netease" | "omni" | "lx" | "lx-server" | "plugin";
 
 const ADD_TYPES: Array<{ id: AddType; label: string; hint: string }> = [
   { id: "netease", label: "网易云", hint: "内置直连 / 自部署 API" },
   { id: "lx", label: "洛雪音源", hint: ".js 脚本 / 在线链接" },
   { id: "omni", label: "OmniParse", hint: ".cyrene 文件 / 手填" },
-  { id: "tunehub", label: "TuneHub", hint: "公开 API + Key" },
   { id: "lx-server", label: "LX Server", hint: "MoonTV 同款 API" },
   { id: "plugin", label: "插件 / 聚合", hint: "MusicFree JS / JSON" },
 ];
@@ -112,24 +111,6 @@ export function SourceDialog({
         name: name.trim() || "OmniParse 聚合源",
         kind: "cyrene-aggregate",
         cyreneMode: "omni",
-        baseUrl: url.trim(),
-        token: apiKey.trim() || undefined,
-        defaultPlatform: "all",
-        platforms: MUSIC_PLATFORMS.map((item) => item.id),
-      })
-    );
-  };
-
-  const addTunehub = () => {
-    if (!url.trim()) {
-      setError("请输入 TuneHub 后端地址");
-      return;
-    }
-    install(
-      normalizeMusicSourceDescriptor({
-        name: name.trim() || "TuneHub 聚合源",
-        kind: "cyrene-aggregate",
-        cyreneMode: "tunehub",
         baseUrl: url.trim(),
         token: apiKey.trim() || undefined,
         defaultPlatform: "all",
@@ -286,7 +267,7 @@ export function SourceDialog({
           <section>
             <h3 className="text-sm font-display font-bold mb-2">添加音源</h3>
             {/* 类型选择卡(对齐 CyreneMusic 类型选择) */}
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
               {ADD_TYPES.map((item) => (
                 <button
                   key={item.id}
@@ -373,17 +354,6 @@ export function SourceDialog({
                   <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key(可选)" type="password" className={inputCls} style={inputStyle} />
                   <button type="button" onClick={addOmni} className={primaryBtn} style={{ background: "var(--ember)", color: "var(--ink)" }}>
                     添加 OmniParse 源
-                  </button>
-                </>
-              )}
-
-              {addType === "tunehub" && (
-                <>
-                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="音源名称(可选)" className={inputCls} style={inputStyle} />
-                  <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="TuneHub 后端地址" className={inputCls} style={inputStyle} />
-                  <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key(可选)" type="password" className={inputCls} style={inputStyle} />
-                  <button type="button" onClick={addTunehub} className={primaryBtn} style={{ background: "var(--ember)", color: "var(--ink)" }}>
-                    添加 TuneHub 源
                   </button>
                 </>
               )}

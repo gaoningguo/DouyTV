@@ -26,7 +26,7 @@ import type {
   MusicSourceDescriptor,
   NeteaseSourceMode,
 } from "./types";
-import { MUSIC_PLATFORMS } from "./types";
+import { isCyrenePlayMode, MUSIC_PLATFORMS } from "./types";
 import { asRecord, asString, cleanBaseUrl, stableId, tryParseJson } from "./utils";
 
 export * from "./types";
@@ -381,7 +381,7 @@ export async function resolveMusicSource(
           : source.kind === "cyrene-aggregate"
             ? // OmniParse(omni) 是列表壳子,自身 /song 常拿不到直链;和 musicSdk 一样
               // 走通用解析器:先试已启用的 LX 脚本(轮询)→ 再 OmniParse /song → 网易兜底。
-              // lx/tunehub 模式的源本身就是解析器,仍走 resolveCyrene。
+              // LX 模式的源本身就是解析器,仍走 resolveCyrene。
               (source.cyreneMode ?? "omni") === "omni"
               ? await resolveMusicSdkSong(song, quality, options)
               : await resolveCyrene(source, song, quality)
@@ -495,6 +495,10 @@ function descriptorFromObject(input: Record<string, unknown>): MusicSourceDescri
           : type === "cyrene-aggregate" || type === "cyrene" || type === "nekofun"
             ? "cyrene-aggregate"
             : "lx-server";
+  const cyreneMode = kind === "cyrene-aggregate" ? input.cyreneMode ?? "omni" : undefined;
+  if (cyreneMode !== undefined && !isCyrenePlayMode(cyreneMode)) {
+    throw new Error("不支持的聚合音源播放模式");
+  }
   return normalizeMusicSourceDescriptor({
     id: asString(input.id) || asString(input.key),
     name: asString(input.name),
@@ -505,7 +509,7 @@ function descriptorFromObject(input: Record<string, unknown>): MusicSourceDescri
     token: asString(input.token),
     code: asString(input.code) || asString(input.script),
     neteaseMode: asString(input.neteaseMode) as MusicSourceDescriptor["neteaseMode"],
-    cyreneMode: asString(input.cyreneMode) as MusicSourceDescriptor["cyreneMode"],
+    cyreneMode,
     playBaseUrl: asString(input.playBaseUrl),
     urlPathTemplate: asString(input.urlPathTemplate),
     lxMode: asString(input.lxMode) as MusicSourceDescriptor["lxMode"],

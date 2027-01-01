@@ -254,7 +254,7 @@ const PROVIDERS: Partial<Record<MusicSourceKind, DiscoveryProvider>> = {
 export function discoveryProviderOf(
   source: MusicSourceDescriptor
 ): DiscoveryProvider | undefined {
-  // cyrene 仅 omni 模式有列表能力（tunehub/lx 仅播放）。
+  // cyrene 仅 omni 模式有列表能力（LX 仅播放）。
   if (source.kind === "cyrene-aggregate" && (source.cyreneMode ?? "omni") !== "omni") {
     return undefined;
   }

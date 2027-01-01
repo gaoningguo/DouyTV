@@ -552,7 +552,7 @@ export default function Music() {
   }, [activeSource, enabledSources]);
 
   // 发现类页面是聚合的:有发现能力源就出数据。能力源 = LX Server / 网易 /
-  // OmniParse(cyrene omni 模式有 /search+/toplists)。洛雪 runtime、tunehub 只取直链,不算。
+  // OmniParse(cyrene omni 模式有 /search+/toplists)。洛雪 runtime 只取直链,不算。
   const discoveryCapableSource = useMemo(
     () =>
       discoverySource ??

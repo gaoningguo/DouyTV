@@ -4,6 +4,7 @@ import {
   createBuiltinNeteaseSource,
   createLocalMusicSource,
   createMusicSdkSource,
+  isCyrenePlayMode,
   musicSongKey,
   normalizeMusicSourceDescriptor,
   type MusicHistoryRecord,
@@ -342,9 +343,12 @@ export const useMusicStore = create<MusicStore>((set, get) => ({
   hydrate: () => {
     if (get().hydrated) return;
     const stored = loadState();
-    let sources = (stored.sources ?? []).map((source) =>
-      normalizeMusicSourceDescriptor(source)
-    );
+    // 移除旧版已停用的解析模式，避免误用 OmniParse 请求旧地址。
+    const savedSources = stored.sources ?? [];
+    let sources = savedSources
+      .filter((source) => source.kind !== "cyrene-aggregate" || isCyrenePlayMode(source.cyreneMode ?? "omni"))
+      .map(normalizeMusicSourceDescriptor);
+    const removedSources = sources.length !== savedSources.length;
     // 首次注入一个开箱即用的内置网易源（只注一次，之后尊重用户删除）。
     const seeded = stored.neteaseBuiltinSeeded ?? false;
     if (!seeded && !sources.some((source) => source.kind === "netease-api")) {
@@ -409,8 +413,7 @@ export const useMusicStore = create<MusicStore>((set, get) => ({
       neteaseBuiltinSeeded: true,
       hydrated: true,
     });
-    // 锁定首次注入结果（内置网易源 + seeded 标记），避免下次重复注入。
-    if (!seeded) persist(get());
+    if (!seeded || removedSources) persist(get());
   },
   installSource: (source) => {
     const normalized = normalizeMusicSourceDescriptor(source);
