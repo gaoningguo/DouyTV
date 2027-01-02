@@ -223,7 +223,7 @@ export default function Music() {
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   // 网易默认搜索词（/search/default）：作搜索框 placeholder，回车直接搜它。
   const [defaultKeyword, setDefaultKeyword] = useState("");
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
   const [discoveryLoading, setDiscoveryLoading] = useState(false);
   const [boardLoading, setBoardLoading] = useState(false);
   const [songlistLoading, setSonglistLoading] = useState(false);
@@ -661,6 +661,15 @@ export default function Music() {
       cancelled = true;
     };
   }, [extrasSource]);
+
+  useEffect(() => {
+    if (!searchPanelOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!searchBoxRef.current?.contains(event.target as Node)) setSearchPanelOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside, true);
+    return () => document.removeEventListener("pointerdown", closeOutside, true);
+  }, [searchPanelOpen]);
 
   // 搜索实时联想（对齐 SPlayer searchSuggest）：输入时防抖 300ms 调网易 /search/suggest。
   // 仅在搜索面板开启 + 有网易源时拉；空关键词清空。
@@ -2506,17 +2515,23 @@ export default function Music() {
 
         <div className="relative z-10 flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {!isPlayerRoute && (
-          <header className="music-topbar shrink-0 px-4 sm:px-6">
+          <header className="music-topbar relative z-30 shrink-0 px-4 sm:px-6">
             <div className="h-16 flex items-center gap-3">
               {/* 搜索栏 */}
-              <div className="relative flex-1 max-w-md">
+              <div
+                ref={searchBoxRef}
+                className="relative min-w-0 flex-1 max-w-md"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setSearchPanelOpen(false);
+                }}
+              >
                 <div className="search-field-shell music-search-field h-10 w-full flex items-center gap-2 px-3">
                   <IconSearch size={16} className="text-cream-faint shrink-0" />
                   <input
-                    ref={searchInputRef}
                     value={keyword}
                     onChange={(event) => setKeyword(event.target.value)}
                     onFocus={() => setSearchPanelOpen(true)}
+                    onClick={() => setSearchPanelOpen(true)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
                         void doSearch(1, keyword);
@@ -2540,6 +2555,129 @@ export default function Music() {
                     </button>
                   )}
                 </div>
+
+                {searchPanelOpen && (
+                  <div
+                    className="absolute inset-x-0 top-full mt-2 max-h-[min(32rem,calc(100dvh-9rem))] overflow-y-auto overscroll-contain rounded-xl shadow-2xl empty:hidden"
+                    style={{
+                      background: "rgba(22,24,29,0.98)",
+                      border: "1px solid var(--cream-line)",
+                      backdropFilter: "blur(20px)",
+                    }}
+                  >
+                    {/* 实时联想（网易 /search/suggest，输入时防抖拉取）。优先级最高，置顶。 */}
+                    {searchSuggestions.length > 0 && (
+                      <div className="p-2 border-b" style={{ borderColor: "var(--cream-line)" }}>
+                        {searchSuggestions.map((item, index) => (
+                          <button
+                            key={index}
+                            type="button"
+                            onClick={() => {
+                              setKeyword(item);
+                              setSearchSuggestions([]);
+                              void doSearch(1, item);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-cream-dim transition-colors hover:bg-[rgba(242,232,213,0.07)] hover:text-cream"
+                          >
+                            <IconSearch size={14} className="shrink-0 text-cream-faint" />
+                            <span className="min-w-0 flex-1 truncate">{item}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Recent Searches */}
+                    {recentSearches.length > 0 && (
+                      <div className="p-4 border-b" style={{ borderColor: "var(--cream-line)" }}>
+                        <div className="flex items-center justify-between mb-3">
+                          <h3 className="text-xs font-semibold text-cream-dim">近期搜索</h3>
+                          <button
+                            type="button"
+                            onClick={clearRecentSearches}
+                            className="text-xs text-cream-faint hover:text-ember"
+                          >
+                            清空
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {recentSearches.map((item, index) => (
+                            <button
+                              key={index}
+                              type="button"
+                              onClick={() => {
+                                setKeyword(item);
+                                void doSearch(1, item);
+                              }}
+                              className="px-3 py-1.5 rounded-full text-xs transition-colors"
+                              style={{
+                                background: "rgba(242,232,213,0.08)",
+                                border: "1px solid var(--cream-line)",
+                                color: "var(--cream-dim)",
+                              }}
+                            >
+                              {item}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 网易热搜榜（真接口 /search/hot/detail；无网易源时下方 LX 热门搜索兜底） */}
+                    {recommendedKeywords.length > 0 && (
+                      <div className="p-4 border-b" style={{ borderColor: "var(--cream-line)" }}>
+                        <h3 className="text-xs font-semibold text-cream-dim mb-3">网易热搜</h3>
+                        <div className="flex flex-wrap gap-2">
+                          {recommendedKeywords.map((item, index) => (
+                            <button
+                              key={index}
+                              type="button"
+                              onClick={() => {
+                                setKeyword(item);
+                                void doSearch(1, item);
+                              }}
+                              className="px-3 py-1.5 rounded-full text-xs transition-colors"
+                              style={{
+                                background: "rgba(255,129,97,0.12)",
+                                border: "1px solid rgba(255,129,97,0.3)",
+                                color: "var(--ember)",
+                              }}
+                            >
+                              {item}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Hot Searches */}
+                    {hotSearch.length > 0 && (
+                      <div className="p-4">
+                        <h3 className="text-xs font-semibold text-cream-dim mb-3">热门搜索</h3>
+                        <div className="space-y-1">
+                          {hotSearch.slice(0, 8).map((item, index) => (
+                            <button
+                              key={`${item.source}:${item.keyword}`}
+                              type="button"
+                              onClick={() => {
+                                setKeyword(item.keyword);
+                                void doSearch(1, item.keyword);
+                              }}
+                              className="w-full px-3 py-2 rounded-lg text-left text-sm transition-colors hover:bg-cream-pale flex items-center gap-2"
+                            >
+                              <span
+                                className="font-mono text-xs w-5 text-center"
+                                style={{ color: index < 3 ? "var(--ember)" : "var(--cream-faint)" }}
+                              >
+                                {index + 1}
+                              </span>
+                              <span style={{ color: "var(--cream)" }}>{item.keyword}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="ml-auto flex items-center gap-2 sm:gap-3">
@@ -2555,137 +2693,6 @@ export default function Music() {
               </div>
             </div>
           </header>
-        )}
-
-        {/* Search Suggestions Panel - Render at top level with fixed positioning */}
-        {searchPanelOpen && !isPlayerRoute && (
-          <>
-            <div
-              className="fixed inset-0 z-[998]"
-              onClick={() => setSearchPanelOpen(false)}
-            />
-            <div
-              className="fixed overflow-y-auto rounded-xl shadow-2xl z-[999] left-4 right-4 sm:right-auto sm:w-96 max-h-[calc(100vh-6rem)] sm:max-h-[32rem]"
-              style={{
-                top: "4.5rem",
-                background: "rgba(22,24,29,0.98)",
-                border: "1px solid var(--cream-line)",
-                backdropFilter: "blur(20px)",
-              }}
-            >
-              {/* 实时联想（网易 /search/suggest，输入时防抖拉取）。优先级最高，置顶。 */}
-              {searchSuggestions.length > 0 && (
-                <div className="p-2 border-b" style={{ borderColor: "var(--cream-line)" }}>
-                  {searchSuggestions.map((item, index) => (
-                    <button
-                      key={index}
-                      type="button"
-                      onClick={() => {
-                        setKeyword(item);
-                        setSearchSuggestions([]);
-                        void doSearch(1, item);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-cream-dim transition-colors hover:bg-[rgba(242,232,213,0.07)] hover:text-cream"
-                    >
-                      <IconSearch size={14} className="shrink-0 text-cream-faint" />
-                      <span className="min-w-0 flex-1 truncate">{item}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Recent Searches */}
-              {recentSearches.length > 0 && (
-                <div className="p-4 border-b" style={{ borderColor: "var(--cream-line)" }}>
-                  <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-xs font-semibold text-cream-dim">近期搜索</h3>
-                    <button
-                      type="button"
-                      onClick={clearRecentSearches}
-                      className="text-xs text-cream-faint hover:text-ember"
-                    >
-                      清空
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {recentSearches.map((item, index) => (
-                      <button
-                        key={index}
-                        type="button"
-                        onClick={() => {
-                          setKeyword(item);
-                          void doSearch(1, item);
-                        }}
-                        className="px-3 py-1.5 rounded-full text-xs transition-colors"
-                        style={{
-                          background: "rgba(242,232,213,0.08)",
-                          border: "1px solid var(--cream-line)",
-                          color: "var(--cream-dim)",
-                        }}
-                      >
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* 网易热搜榜（真接口 /search/hot/detail；无网易源时下方 LX 热门搜索兜底） */}
-              {recommendedKeywords.length > 0 && (
-                <div className="p-4 border-b" style={{ borderColor: "var(--cream-line)" }}>
-                  <h3 className="text-xs font-semibold text-cream-dim mb-3">网易热搜</h3>
-                  <div className="flex flex-wrap gap-2">
-                    {recommendedKeywords.map((item, index) => (
-                      <button
-                        key={index}
-                        type="button"
-                        onClick={() => {
-                          setKeyword(item);
-                          void doSearch(1, item);
-                        }}
-                        className="px-3 py-1.5 rounded-full text-xs transition-colors"
-                        style={{
-                          background: "rgba(255,129,97,0.12)",
-                          border: "1px solid rgba(255,129,97,0.3)",
-                          color: "var(--ember)",
-                        }}
-                      >
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Hot Searches */}
-              {hotSearch.length > 0 && (
-                <div className="p-4">
-                  <h3 className="text-xs font-semibold text-cream-dim mb-3">热门搜索</h3>
-                  <div className="space-y-1">
-                    {hotSearch.slice(0, 8).map((item, index) => (
-                      <button
-                        key={`${item.source}:${item.keyword}`}
-                        type="button"
-                        onClick={() => {
-                          setKeyword(item.keyword);
-                          void doSearch(1, item.keyword);
-                        }}
-                        className="w-full px-3 py-2 rounded-lg text-left text-sm transition-colors hover:bg-cream-pale flex items-center gap-2"
-                      >
-                        <span
-                          className="font-mono text-xs w-5 text-center"
-                          style={{ color: index < 3 ? "var(--ember)" : "var(--cream-faint)" }}
-                        >
-                          {index + 1}
-                        </span>
-                        <span style={{ color: "var(--cream)" }}>{item.keyword}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </>
         )}
 
         {isPlayerRoute ? (
